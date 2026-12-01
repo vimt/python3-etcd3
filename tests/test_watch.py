@@ -408,3 +408,49 @@ class TestWatch(TestBase):
             etcd.cancel_watch(watch_id)
         assert len(seen) == 2
         assert "Watch callback failed" in caplog.text
+
+
+class TestWatchCompaction:
+    """A watch created on a revision etcd has already compacted away."""
+
+    def _watcher(self, compacted_revision):
+        def watch(request_iter, **kwargs):
+            def responses():
+                # The create request, answered with the compaction rejection.
+                next(request_iter)
+                yield etcdrpc.WatchResponse(
+                    created=True, compact_revision=compacted_revision
+                )
+                # A real server leaves the stream open afterwards.
+                for _ in request_iter:
+                    pass
+
+            return responses()
+
+        watchstub = mock.Mock()
+        watchstub.Watch.side_effect = watch
+        # Without a timeout the condition wait is unbounded, so a missed
+        # wake-up never resolves on its own.
+        return etcd3.watch.Watcher(watchstub, timeout=None)
+
+    def test_compacted_create_raises_instead_of_blocking(self):
+        watcher = self._watcher(42)
+        result = {}
+
+        def add_callback():
+            try:
+                watcher.add_callback("/foo", lambda response: None)
+            except Exception as exc:
+                result["err"] = exc
+
+        thread = threading.Thread(target=add_callback, daemon=True)
+        thread.start()
+        thread.join(timeout=5)
+
+        try:
+            assert not thread.is_alive()
+            err = result.get("err")
+            assert isinstance(err, etcd3.exceptions.RevisionCompactedError)
+            assert err.compacted_revision == 42
+        finally:
+            watcher.close()

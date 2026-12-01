@@ -2,6 +2,7 @@
 Tests for lock functionality.
 """
 
+import threading
 import time
 from unittest import mock
 
@@ -131,3 +132,49 @@ class TestLocks(TestBase):
         lock = etcd.lock("lock-not-acquired")
         with pytest.raises(ValueError, match="No lease"):
             lock.refresh()
+
+
+class TestLockCompaction:
+    """Waiting on a holder whose revision etcd has already compacted away."""
+
+    def _lock(self, etcd_client):
+        lock = etcd3.Lock("compacted", ttl=10, etcd_client=etcd_client)
+        # The revision a contended _try_acquire() would have recorded.
+        lock.revision = 7
+        return lock
+
+    def test_compacted_create_is_not_raised_to_the_caller(self):
+        etcd_client = mock.Mock()
+        etcd_client.watch.side_effect = etcd3.exceptions.RevisionCompactedError(99)
+        lock = self._lock(etcd_client)
+
+        lock._wait_delete_event(timeout=1)
+
+        etcd_client.watch.assert_called_once_with("/locks/compacted", start_revision=8)
+
+    def test_compacted_watch_is_not_raised_to_the_caller(self):
+        def event_iter():
+            raise etcd3.exceptions.RevisionCompactedError(99)
+            yield
+
+        cancel = mock.Mock()
+        etcd_client = mock.Mock()
+        etcd_client.watch.return_value = (event_iter(), cancel)
+        lock = self._lock(etcd_client)
+
+        timers = []
+        real_timer = threading.Timer
+
+        def make_timer(*args, **kwargs):
+            timer = real_timer(*args, **kwargs)
+            timers.append(timer)
+            return timer
+
+        with mock.patch.object(etcd3.locks.threading, "Timer", make_timer):
+            # A timeout long enough that a surviving timer would outlive the test.
+            lock._wait_delete_event(timeout=30)
+
+        cancel.assert_called_once_with()
+        assert len(timers) == 1
+        timers[0].join(timeout=5)
+        assert not timers[0].is_alive()
