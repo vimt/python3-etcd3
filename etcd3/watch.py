@@ -232,6 +232,8 @@ class Watcher:
                     self._new_watch.err = exceptions.RevisionCompactedError(
                         rs.compact_revision
                     )
+                    # Wake the pending create so it raises the error.
+                    self._new_watch_cond.notify_all()
                     return
 
                 self._callbacks[rs.watch_id] = self._new_watch.callback

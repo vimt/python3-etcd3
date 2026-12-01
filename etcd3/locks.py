@@ -110,6 +110,10 @@ class Lock:
             )
         except exceptions.WatchTimedOut:
             return
+        except exceptions.RevisionCompactedError:
+            # The holder's revision is older than the compaction point, so the
+            # caller retries and reads the key's current revision.
+            return
 
         timer: Optional[threading.Timer]
         if timeout is not None:
@@ -118,13 +122,19 @@ class Lock:
         else:
             timer = None
 
-        for event in event_iter:
-            if isinstance(event, events.DeleteEvent):
-                if timer is not None:
-                    timer.cancel()
+        try:
+            for event in event_iter:
+                if isinstance(event, events.DeleteEvent):
+                    if timer is not None:
+                        timer.cancel()
 
-                cancel()
-                break
+                    cancel()
+                    break
+        except exceptions.RevisionCompactedError:
+            if timer is not None:
+                timer.cancel()
+
+            cancel()
 
     def release(self) -> bool:
         """Release the lock."""
