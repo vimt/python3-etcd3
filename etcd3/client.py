@@ -267,8 +267,9 @@ class MultiEndpointEtcd3Client:
     When failover is enabled, requests still will not be auto-retried.
     Instead, the application may retry the request, and the ``Etcd3Client``
     will then attempt to send it to a different endpoint that has not recently
-    failed. If all configured endpoints have failed and are not ready to be
-    retried, an ``exceptions.NoServerAvailableError`` will be raised.
+    failed. If all configured endpoints have failed, it uses the one that
+    failed the longest ago, so the client works again as soon as the cluster
+    is back; an endpoint that fails again goes to the back of that order.
 
     :param endpoints: Endpoints to use in lieu of host and port
     :type endpoints: Iterable(Endpoint), optional
@@ -433,13 +434,7 @@ class MultiEndpointEtcd3Client:
         self,
     ) -> Tuple[etcdrpc.WatchStub, Optional[grpc.CallCredentials], watch.Metadata]:
         """What each watch stream, including a reconnect, is opened with."""
-        try:
-            channel = self.channel
-        except (ValueError, exceptions.NoServerAvailableError):
-            # Every endpoint is marked failed: keep trying the current one,
-            # whose gRPC channel reconnects on its own.
-            channel = self.endpoint_in_use.channel
-        return etcdrpc.WatchStub(channel), self.call_credentials, self.metadata
+        return etcdrpc.WatchStub(self.channel), self.call_credentials, self.metadata
 
     def _on_watch_stream_error(self, err: Exception) -> None:
         """Fail over to another endpoint when the watch stream broke on one."""
@@ -518,7 +513,14 @@ class MultiEndpointEtcd3Client:
                 continue
             self._current_endpoint_label = label
             return self.channel
-        raise exceptions.NoServerAvailableError("No endpoint available and not failed")
+        # Every endpoint has failed recently. Refusing them all until
+        # time_retry passes would keep the client down for that long after
+        # the cluster is back, so try the one that failed the longest ago:
+        # failing again moves it to the back, and the next call tries the
+        # next one. Its gRPC channel reconnects by itself.
+        label = min(self.endpoints, key=lambda lb: self.endpoints[lb].last_failed)
+        self._current_endpoint_label = label
+        return self.endpoints[label].channel
 
     def close(self) -> None:
         """Call the GRPC channel close semantics."""

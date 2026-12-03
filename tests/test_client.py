@@ -139,8 +139,11 @@ class TestClient(TestBase):
             property_mock.return_value = kv_mock
             with pytest.raises(etcd3.exceptions.ConnectionFailedError):
                 etcd.get("foo")
-        with pytest.raises(etcd3.exceptions.NoServerAvailableError):
-            etcd.get("foo")
+        # The only endpoint has failed, but it is still tried: etcd is up, so
+        # the call goes through instead of waiting out time_retry.
+        assert etcd.endpoint_in_use.is_failed()
+        etcd.put("/doot/after-failover-failure", "bar")
+        assert etcd.get("/doot/after-failover-failure")[0] == b"bar"
 
     def test_grpc_exception_on_unknown_code(self, etcd):
         exception = self.MockedException(grpc.StatusCode.DATA_LOSS)
@@ -384,3 +387,50 @@ class TestTokenRenewalSafety:
 
         assert len(created) == 1
         assert all(watcher is created[0] for watcher in seen)
+
+
+class TestAllEndpointsFailed:
+    def _client(self):
+        endpoints = [
+            etcd3.Endpoint("127.0.0.1", port, secure=False) for port in (1, 2, 3)
+        ]
+        return etcd3.MultiEndpointEtcd3Client(endpoints=endpoints, failover=True)
+
+    def test_uses_the_endpoint_that_failed_the_longest_ago(self):
+        client = self._client()
+        a, b, c = client.endpoints.values()
+        b.fail()
+        time.sleep(0.01)
+        c.fail()
+        time.sleep(0.01)
+        a.fail()
+
+        assert client.channel is b.channel
+        assert client.endpoint_in_use is b
+        # It keeps being used until it fails again.
+        assert client.channel is b.channel
+
+    def test_an_endpoint_failing_again_goes_to_the_back(self):
+        client = self._client()
+        endpoints = list(client.endpoints.values())
+        for endpoint in endpoints:
+            endpoint.fail()
+            time.sleep(0.01)
+
+        tried = []
+        for _ in range(4):
+            _ = client.channel
+            tried.append(client.endpoint_in_use)
+            time.sleep(0.01)
+            client.endpoint_in_use.fail()
+
+        assert tried == endpoints + endpoints[:1]
+
+    def test_a_recovered_endpoint_is_preferred(self):
+        client = self._client()
+        a, b, c = client.endpoints.values()
+        for endpoint in (a, b, c):
+            endpoint.fail()
+        c.last_failed = 0  # time_retry has passed for c
+
+        assert client.channel is c.channel
