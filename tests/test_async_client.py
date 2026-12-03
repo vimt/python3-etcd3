@@ -7,6 +7,7 @@ import asyncio
 import gc
 import inspect
 import io
+import threading
 
 import grpc
 import pytest
@@ -131,6 +132,13 @@ class TestAsyncMaintenance:
 
 
 class TestAsyncErrors:
+    async def test_close_leaves_no_channel_open(self, aetcd):
+        await aetcd.get("/doot/x")
+        await aetcd.close()
+        for endpoint in aetcd.endpoints.values():
+            assert endpoint._channel is None  # no sync channel was created
+            assert endpoint._aio_channel is None
+
     async def test_connection_failure(self):
         client = etcd3.AsyncEtcd3Client(port=1, timeout=2)
         try:
@@ -294,6 +302,33 @@ class TestAsyncWatch:
         assert len(seen) == 1
         assert await aetcd.watcher.is_idle()
 
+    async def test_callback_hit_by_a_cancel_keeps_the_dispatcher(self, aetcd):
+        seen = []
+
+        async def callback(response):
+            seen.append(response.events[0].value)
+            if len(seen) == 1:
+                raise asyncio.CancelledError  # e.g. something it awaited was cancelled
+
+        watch_id = await aetcd.add_watch_callback("/doot/cbcancel", callback)
+        await aetcd.put("/doot/cbcancel", "1")
+        await aetcd.put("/doot/cbcancel", "2")
+        await wait_for(lambda: len(seen) == 2)
+        assert seen == [b"1", b"2"]
+        aetcd.cancel_watch(watch_id)
+
+    async def test_watch_cancel_from_another_thread(self, aetcd):
+        asyncio.get_running_loop().set_debug(True)  # flags non-thread-safe loop calls
+        responses, cancel = await aetcd.watch_response("/doot/threadcancel")
+        threading.Timer(0.1, cancel).start()
+        got = await asyncio.wait_for(_collect(responses), 5)
+        assert got == []
+        for _ in range(100):
+            if await aetcd.watcher.is_idle():
+                break
+            await asyncio.sleep(0.02)
+        assert await aetcd.watcher.is_idle()
+
     async def test_compacted_revision(self, aetcd):
         first = (await aetcd.put("/doot/wc", "1")).header.revision
         last = (await aetcd.put("/doot/wc", "2")).header.revision
@@ -329,6 +364,10 @@ class TestAsyncWatch:
                 break
             await asyncio.sleep(0.02)
         assert await aetcd.watcher.is_idle()
+
+
+async def _collect(iterator):
+    return [item async for item in iterator]
 
 
 @pytest.mark.integration

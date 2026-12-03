@@ -13,13 +13,17 @@ LeaseLike = Union["Lease", "AsyncLease", int, None]
 
 
 def prefix_range_end(prefix: bytes) -> bytes:
-    """Create a bytestring that can be used as a range_end for a prefix."""
+    """Create a bytestring that can be used as a range_end for a prefix.
+
+    As the Go client's GetPrefixRangeEnd: increment the last byte below 0xff
+    and drop what follows it; with no such byte, b"\0" (to the last key).
+    """
     s = bytearray(prefix)
     for i in reversed(range(len(s))):
         if s[i] < 0xFF:
             s[i] = s[i] + 1
-            break
-    return bytes(s)
+            return bytes(s[: i + 1])
+    return b"\0"
 
 
 def to_bytes(maybe_bytestring: BytesOrStr) -> bytes:

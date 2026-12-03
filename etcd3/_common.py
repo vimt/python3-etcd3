@@ -208,6 +208,12 @@ class Endpoint:
                 channel = self._channel
         return channel
 
+    @channel.setter
+    def channel(self, channel: grpc.Channel) -> None:
+        # Kept settable, as it was an attribute (e.g. to install an
+        # intercepted channel).
+        self._channel = channel
+
     def close(self) -> None:
         with self._channel_lock:
             channel = self._channel
@@ -242,11 +248,16 @@ class Endpoint:
 
     def use(self) -> grpc.Channel:
         """Transition the endpoint to an active state."""
+        self.mark_used()
+        return self.channel
+
+    def mark_used(self) -> None:
+        """Transition the endpoint to an active state, without creating its
+        sync channel (the asyncio client uses aio_channel)."""
         if self.is_failed():
             raise ValueError("Trying to use a failed node")
         self.in_use = True
         self.last_failed = 0
-        return self.channel
 
     def __str__(self) -> str:
         return f"Endpoint({self.protocol}://{self.netloc})"
@@ -279,7 +290,7 @@ def select_endpoint(endpoints: Dict[str, Endpoint], current: str, failover: bool
     and failover is on, then the first one that has not failed."""
     endpoint = endpoints[current]
     if not endpoint.is_failed():
-        endpoint.use()
+        endpoint.mark_used()
         return current
     if not failover:
         # Without failover a failed endpoint is still the one to use: its
@@ -289,7 +300,7 @@ def select_endpoint(endpoints: Dict[str, Endpoint], current: str, failover: bool
         return current
     for label, endpoint in endpoints.items():
         if not endpoint.is_failed():
-            endpoint.use()
+            endpoint.mark_used()
             return label
     # Every endpoint has failed recently. Refusing them all until
     # time_retry passes would keep the client down for that long after

@@ -563,13 +563,18 @@ class AsyncMultiEndpointEtcd3Client:
         response_queue: asyncio.Queue[WatchCallbackArg] = asyncio.Queue()
         watch_id = await self.add_watch_callback(key, response_queue.put_nowait, **kwargs)
         watcher = self.watcher
+        loop = asyncio.get_running_loop()
         canceled = False
 
         def cancel() -> None:
+            # May be called from any thread: asyncio.Queue is not thread-safe.
             nonlocal canceled
             canceled = True
-            response_queue.put_nowait(None)
             watcher.cancel(watch_id)  # a second cancel is harmless
+            try:
+                loop.call_soon_threadsafe(response_queue.put_nowait, None)
+            except RuntimeError:  # the loop is closed
+                pass
 
         async def iterator() -> AsyncIterator[WatchResponse]:
             nonlocal canceled

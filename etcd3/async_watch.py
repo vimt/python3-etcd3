@@ -253,7 +253,9 @@ class _AsyncWatchLoop:
                 result = watch.callback(arg)
                 if inspect.isawaitable(result):
                     await result
-            except Exception:
+            except (Exception, asyncio.CancelledError):
+                # A coroutine callback may see a cancel of something it
+                # awaits: it must not end the dispatcher for every watch.
                 _log.exception("Watch callback failed")
 
     # The driver side (see watch._WatchDriver), called by the state.
