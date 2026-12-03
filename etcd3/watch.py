@@ -120,10 +120,10 @@ def is_expired_token_rpc_error(err: BaseException) -> bool:
     )
 
 
-#: Returns the stub, call credentials and metadata to open a watch stream with.
-StreamFactory = Callable[
-    [], Tuple[etcdrpc.WatchStub, Optional[grpc.CallCredentials], "Metadata"]
-]
+#: The stub, call credentials and metadata to open a watch stream with, and
+#: its source (say, the endpoint), handed back to on_stream_error.
+StreamArgs = Tuple[etcdrpc.WatchStub, Optional[grpc.CallCredentials], "Metadata", Any]
+StreamFactory = Callable[[], StreamArgs]
 
 
 class Watcher:
@@ -150,19 +150,20 @@ class Watcher:
         renew_token: Optional[Callable[[], bool]] = None,
         reconnect: bool = True,
         max_backoff: float = 5.0,
-        on_stream_error: Optional[Callable[[Exception], None]] = None,
+        on_stream_error: Optional[Callable[[Exception, Any], None]] = None,
     ) -> None:
         """
         :param stream_factory: called before opening each stream to get the
-            stub, credentials and metadata to use, so a reconnect can pick
-            another endpoint or a new token; defaults to the fixed values
+            stub, credentials and metadata to use, and the stream's source,
+            so a reconnect can pick another endpoint or a new token; defaults
+            to the fixed values
         :param renew_token: called when etcd refuses the stream's auth token;
             returns whether a new token was obtained
         :param reconnect: reopen a broken stream and resume the watches,
             instead of ending them with the error
         :param max_backoff: longest wait between reconnect attempts, seconds
-        :param on_stream_error: told of each error that broke the stream,
-            e.g. to mark the endpoint failed
+        :param on_stream_error: called with each error that broke a stream
+            and that stream's source, e.g. to mark its endpoint failed
         """
         self.timeout = timeout
         self._watch_stub = watchstub
@@ -241,7 +242,14 @@ class Watcher:
             # between and leave the add on a loop that has stopped reading.
             loop.post("add", watch, future)
 
-        if not future.wait(wait):
+        try:
+            created = future.wait(wait)
+        except BaseException:
+            # Interrupted (KeyboardInterrupt, say): etcd may still create the
+            # watch, which nobody could then cancel. The loop cancels it.
+            loop.post("abandon", watch)
+            raise
+        if not created:
             # etcd may still create it: the loop then cancels it.
             loop.post("abandon", watch)
             raise exceptions.WatchTimedOut()
@@ -319,6 +327,9 @@ class _Watch:
         self.server_id: Optional[int] = None
         # The revision to (re-)create it from; 0 means "from now".
         self.next_revision = request.start_revision
+        # Set by the loop when the caller cancels it; the dispatcher then
+        # drops its responses still queued.
+        self.cancelled = False
 
     def create_request(self) -> etcdrpc.WatchRequest:
         create = etcdrpc.WatchCreateRequest()
@@ -345,23 +356,27 @@ class _Stream:
         generation: int,
         call: Any,
         requests: "queue.Queue[Optional[etcdrpc.WatchRequest]]",
+        source: Any,
     ) -> None:
         self.generation = generation
         self.call = call
         self.requests = requests
+        self.source = source
 
 
 class _Dispatcher:
     """Runs callbacks in order on their own thread."""
 
     def __init__(self, name: str) -> None:
-        self._queue: queue.Queue[Optional[Tuple[WatchCallback, WatchCallbackArg]]] = (
+        # Unbounded, as in the Go client: bounding it would mean dropping
+        # responses or stalling every watch of the stream on a slow callback.
+        self._queue: queue.Queue[Optional[Tuple[_Watch, WatchCallbackArg]]] = (
             queue.Queue()
         )
         threading.Thread(target=self._run, name=name, daemon=True).start()
 
-    def dispatch(self, callback: WatchCallback, arg: WatchCallbackArg) -> None:
-        self._queue.put((callback, arg))
+    def dispatch(self, watch: _Watch, arg: WatchCallbackArg) -> None:
+        self._queue.put((watch, arg))
 
     def stop(self) -> None:
         """Stop once the callbacks already dispatched have run."""
@@ -372,7 +387,11 @@ class _Dispatcher:
             item = self._queue.get()
             if item is None:
                 return
-            _safe_callback(*item)
+            watch, arg = item
+            if watch.cancelled:
+                # Queued before the caller cancelled the watch.
+                continue
+            _safe_callback(watch.callback, arg)
 
 
 class _WatchLoop(threading.Thread):
@@ -418,7 +437,8 @@ class _WatchLoop(threading.Thread):
                 kind, *args = self._events.get(timeout=timeout)
             except queue.Empty:
                 self._reconnect_at = None
-                self._open_stream()
+                if self._stream is None:
+                    self._open_stream()
                 continue
             if kind == "close":
                 self._shut_down()
@@ -440,6 +460,7 @@ class _WatchLoop(threading.Thread):
             self._open_stream()
 
     def _on_abandon(self, watch: _Watch) -> None:
+        watch.cancelled = True
         for create in self._waiting:
             if create.watch is watch:
                 self._waiting.remove(create)
@@ -454,6 +475,7 @@ class _WatchLoop(threading.Thread):
     def _on_cancel(self, watch_id: int) -> None:
         watch = self._watches.get(watch_id)
         if watch is not None:
+            watch.cancelled = True
             self._drop(watch)
 
     def _on_restart(self) -> None:
@@ -561,26 +583,31 @@ class _WatchLoop(threading.Thread):
     def _on_end(self, generation: int, err: Optional[Exception]) -> None:
         if self._stream is None or generation != self._stream.generation:
             return
+        source = self._stream.source
         self._stop_stream()
-        self._stream_failed(err)
+        self._stream_failed(err, source)
 
     # Stream handling.
 
     def _open_stream(self) -> None:
+        # Opening now supersedes a pending reconnect (a restart() during the
+        # backoff, say): its timer must not open a second stream later.
+        self._reconnect_at = None
         self._generation += 1
         generation = self._generation
         requests: queue.Queue[Optional[etcdrpc.WatchRequest]] = queue.Queue()
+        source = None
         try:
-            stub, credentials, metadata = self._stream_args()
+            stub, credentials, metadata, source = self._stream_args()
             call = stub.Watch(
                 _new_request_iter(requests),
                 credentials=credentials,
                 metadata=metadata,
             )
         except Exception as err:  # e.g. no endpoint available
-            self._stream_failed(err)
+            self._stream_failed(err, source)
             return
-        self._stream = _Stream(generation, call, requests)
+        self._stream = _Stream(generation, call, requests, source)
         threading.Thread(
             target=self._read_stream,
             args=(generation, call),
@@ -604,13 +631,11 @@ class _WatchLoop(threading.Thread):
         else:
             self.post("end", generation, None)
 
-    def _stream_args(
-        self,
-    ) -> Tuple[etcdrpc.WatchStub, Optional[grpc.CallCredentials], Metadata]:
+    def _stream_args(self) -> StreamArgs:
         w = self._w
         if w._stream_factory is not None:
             return w._stream_factory()
-        return w._watch_stub, w._credentials, w._metadata
+        return w._watch_stub, w._credentials, w._metadata, None
 
     def _stop_stream(self) -> None:
         """Stop the current stream; its unanswered creates wait for the next."""
@@ -630,10 +655,10 @@ class _WatchLoop(threading.Thread):
         for watch in self._watches.values():
             watch.server_id = None
 
-    def _stream_failed(self, err: Optional[Exception]) -> None:
+    def _stream_failed(self, err: Optional[Exception], source: Any) -> None:
         if err is not None and self._w._on_stream_error is not None:
             try:
-                self._w._on_stream_error(err)
+                self._w._on_stream_error(err, source)
             except Exception:
                 _log.exception("etcd watch stream error handler failed")
         if not (self._watches or self._waiting):
@@ -663,8 +688,12 @@ class _WatchLoop(threading.Thread):
 
     def _renew_token(self) -> bool:
         renew = self._w._renew_token
-        if renew is None or self._token_renewed:
-            # A token just obtained was refused too: give up rather than loop.
+        if renew is None:
+            return False
+        if self._token_renewed:
+            # The token just obtained was refused too: give up this recovery
+            # rather than loop. Reset, so a later one may try again.
+            self._token_renewed = False
             return False
         try:
             renewed = renew()
@@ -709,7 +738,7 @@ class _WatchLoop(threading.Thread):
                 create.abandoned = True
 
     def _dispatch(self, watch: _Watch, arg: WatchCallbackArg) -> None:
-        self._dispatcher.dispatch(watch.callback, arg)
+        self._dispatcher.dispatch(watch, arg)
 
     def _fail_all(self, err: Optional[Exception]) -> None:
         """End every watch and create with `err` (None: closed)."""

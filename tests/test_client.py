@@ -506,3 +506,48 @@ class TestLeaseKeepAlive:
         # Done with the call: it is cancelled, and the request stream ends.
         assert call.cancelled
         assert call.closed.wait(1)
+
+
+class TestWatchStreamEndpoint:
+    def _client(self):
+        endpoints = [etcd3.Endpoint("127.0.0.1", port, secure=False) for port in (1, 2)]
+        return etcd3.MultiEndpointEtcd3Client(endpoints=endpoints, failover=True)
+
+    def _unavailable(self):
+        return TestTokenRenewal.RpcError(grpc.StatusCode.UNAVAILABLE, "")
+
+    def test_stream_args_carry_the_endpoint(self):
+        client = self._client()
+        *_, source = client._watch_stream_args()
+        assert source is client.endpoint_in_use
+
+    def test_a_stream_on_a_left_endpoint_spares_the_one_in_use(self):
+        client = self._client()
+        a, b = client.endpoints.values()
+        client._current_endpoint_label = list(client.endpoints)[1]
+        client._stubs["kvstub"] = kvstub = object()
+
+        client._on_watch_stream_error(self._unavailable(), a)
+
+        assert a.is_failed() and not b.is_failed()
+        assert client.endpoint_in_use is b
+        assert client._stubs["kvstub"] is kvstub
+
+    def test_a_stream_on_the_endpoint_in_use_fails_over(self):
+        client = self._client()
+        a, b = client.endpoints.values()
+
+        client._on_watch_stream_error(self._unavailable(), a)
+
+        assert a.is_failed()
+        assert client._select_endpoint() is b
+
+    def test_switching_endpoints_keeps_the_watcher(self):
+        client = self._client()
+        watcher = client.watcher
+        try:
+            client._current_endpoint_label = list(client.endpoints)[1]
+            assert client.watcher is watcher
+            assert "watcher" not in client._stubs
+        finally:
+            watcher.close()

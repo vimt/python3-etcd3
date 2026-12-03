@@ -174,7 +174,7 @@ class TestWatch(TestBase):
 
         stub = mock.Mock()
         stub.Watch = slow_watch_mock
-        foo_etcd.watcher._stream_factory = lambda: (stub, None, None)  # noqa
+        foo_etcd.watcher._stream_factory = lambda: (stub, None, None, None)  # noqa
 
         with pytest.raises(etcd3.exceptions.WatchTimedOut):
             foo_etcd.watch("foo")
@@ -708,7 +708,10 @@ class TestWatchReconnect:
 
     def _watcher(self, server, **kwargs):
         return etcd3.watch.Watcher(
-            server, timeout=5, stream_factory=lambda: (server, None, None), **kwargs
+            server,
+            timeout=5,
+            stream_factory=lambda: (server, None, None, None),
+            **kwargs,
         )
 
     def test_resumes_after_the_last_delivered_revision(self):
@@ -862,10 +865,10 @@ class TestWatchReconnect:
 class TestWatchLoopStateMachine:
     """Drive the loop's handlers directly: no threads, fully deterministic."""
 
-    def _loop(self):
+    def _loop(self, **kwargs):
         server = FakeWatchServer()
         watcher = etcd3.watch.Watcher(
-            server, stream_factory=lambda: (server, None, None)
+            server, stream_factory=lambda: (server, None, None, None), **kwargs
         )
         loop = etcd3.watch._WatchLoop(watcher)
         loop._read_stream = lambda generation, call: None  # no reader thread
@@ -903,6 +906,39 @@ class TestWatchLoopStateMachine:
                 header=etcdrpc.ResponseHeader(revision=revision),
             ),
         )
+
+    EXPIRED = (grpc.StatusCode.UNAUTHENTICATED, "etcdserver: invalid auth token")
+
+    def test_restart_during_the_backoff_drops_the_pending_reconnect(self):
+        loop = self._loop()
+        self._add(loop)
+        self._created(loop, 1)
+        loop._on_end(loop._stream.generation, FakeRpcError(grpc.StatusCode.UNAVAILABLE))
+        assert loop._stream is None and loop._reconnect_at is not None
+
+        loop._on_restart()
+
+        # The timer would otherwise open a second stream over this one.
+        assert loop._stream is not None and loop._reconnect_at is None
+
+    def test_a_given_up_renewal_does_not_stop_a_later_one(self):
+        renew = mock.Mock(return_value=True)
+        loop = self._loop(renew_token=renew)
+        self._add(loop)
+        self._created(loop, 1)
+        expired = FakeRpcError(*self.EXPIRED)
+
+        loop._on_end(loop._stream.generation, expired)
+        assert renew.call_count == 1 and loop._reconnect_at is not None
+        loop._open_stream()  # the reconnect timer
+        # The new token is refused too: give up rather than loop.
+        loop._on_end(loop._stream.generation, expired)
+        assert loop._watches == {} and loop.dispatched == [expired]
+
+        # A later, independent watch still gets its token renewed.
+        self._add(loop)
+        loop._on_end(loop._stream.generation, expired)
+        assert renew.call_count == 2
 
     def test_events_of_a_replaced_stream_are_ignored(self):
         loop = self._loop()
@@ -1051,7 +1087,7 @@ class TestWatchResumeStress:
         watcher = etcd3.watch.Watcher(
             server,
             timeout=5,
-            stream_factory=lambda: (server, None, None),
+            stream_factory=lambda: (server, None, None, None),
             max_backoff=0.05,
         )
         from_start, from_now = Recorder(), Recorder()
@@ -1093,7 +1129,7 @@ class TestWatchCallbacks:
         # kragniz/python-etcd3#187: this used to deadlock.
         server = FakeWatchServer()
         watcher = etcd3.watch.Watcher(
-            server, timeout=5, stream_factory=lambda: (server, None, None)
+            server, timeout=5, stream_factory=lambda: (server, None, None, None)
         )
         added = []
 
@@ -1123,7 +1159,7 @@ class TestWatchCallbacks:
         watcher = etcd3.watch.Watcher(
             server,
             timeout=5,
-            stream_factory=lambda: (server, None, None),
+            stream_factory=lambda: (server, None, None, None),
             renew_token=lambda: renewed.append(1) or True,
         )
         first = Recorder()
@@ -1149,7 +1185,7 @@ class TestWatchCallbacks:
         watcher = etcd3.watch.Watcher(
             server,
             timeout=5,
-            stream_factory=lambda: (server, None, None),
+            stream_factory=lambda: (server, None, None, None),
             renew_token=lambda: True,
         )
         try:
@@ -1199,7 +1235,7 @@ class TestWatcherCloseRace:
     def test_add_racing_close_does_not_wait_forever(self):
         server = FakeWatchServer()
         watcher = etcd3.watch.Watcher(
-            server, timeout=None, stream_factory=lambda: (server, None, None)
+            server, timeout=None, stream_factory=lambda: (server, None, None, None)
         )
         real_post = etcd3.watch._WatchLoop.post
         closer = []
@@ -1236,7 +1272,7 @@ class TestWatcherCloseRace:
     def test_is_idle_racing_close_does_not_wait_forever(self):
         server = FakeWatchServer()
         watcher = etcd3.watch.Watcher(
-            server, timeout=5, stream_factory=lambda: (server, None, None)
+            server, timeout=5, stream_factory=lambda: (server, None, None, None)
         )
         watcher.add_callback("/foo", lambda _: None)
         real_post = etcd3.watch._WatchLoop.post
@@ -1259,3 +1295,64 @@ class TestWatcherCloseRace:
             thread.join(5)
         assert not thread.is_alive(), "is_idle() is stuck on a closed loop"
         closer[0].join(5)
+
+
+class TestWatchCallbackEdges:
+    def _watcher(self, server):
+        return etcd3.watch.Watcher(
+            server, timeout=5, stream_factory=lambda: (server, None, None, None)
+        )
+
+    def test_responses_queued_before_a_cancel_are_dropped(self):
+        server = FakeWatchServer()
+        watcher = self._watcher(server)
+        started, release = threading.Event(), threading.Event()
+        seen = []
+
+        def slow_callback(response):
+            seen.append(response)
+            started.set()
+            release.wait(5)
+
+        try:
+            watch_id = watcher.add_callback("/foo", slow_callback, start_revision=1)
+            server.event(0, 101, b"a", revision=2)
+            assert started.wait(5)
+            server.event(0, 101, b"b", revision=3)
+            # "b" waits in the dispatcher's queue behind the slow callback.
+            dispatcher = watcher._loop._dispatcher
+            deadline = time.monotonic() + 5
+            while dispatcher._queue.qsize() < 1:
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            watcher.cancel(watch_id)
+            assert watcher.is_idle()
+            release.set()
+            time.sleep(0.2)
+            assert [r.events[0].value for r in seen] == [b"a"]
+        finally:
+            release.set()
+            watcher.close()
+
+    def test_an_interrupted_add_is_cancelled_on_the_server(self):
+        server = FakeWatchServer()
+        watcher = self._watcher(server)
+        real_wait = etcd3.watch._Future.wait
+        interrupted = []
+
+        def wait(future, timeout):
+            if not interrupted:
+                interrupted.append(True)
+                raise KeyboardInterrupt
+            return real_wait(future, timeout)
+
+        try:
+            with mock.patch.object(etcd3.watch._Future, "wait", wait):
+                with pytest.raises(KeyboardInterrupt):
+                    watcher.add_callback("/foo", lambda _: None)
+            server.wait_streams(1)
+            requests = server.wait_requests(0, 2)
+            assert requests[1].cancel_request.watch_id == 101
+            assert watcher.is_idle()
+        finally:
+            watcher.close()

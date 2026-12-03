@@ -296,6 +296,8 @@ class MultiEndpointEtcd3Client:
 
         # Cache GRPC stubs here
         self._stubs: Dict[str, Any] = {}
+        # The watcher outlives endpoint changes, so it is not a stub.
+        self._watcher: Optional[watch.Watcher] = None
         self._watcher_lock = threading.Lock()
 
         # Step 1: setup endpoints
@@ -431,18 +433,24 @@ class MultiEndpointEtcd3Client:
             on_stream_error=self._on_watch_stream_error,
         )
 
-    def _watch_stream_args(
-        self,
-    ) -> Tuple[etcdrpc.WatchStub, Optional[grpc.CallCredentials], watch.Metadata]:
-        """What each watch stream, including a reconnect, is opened with."""
-        return etcdrpc.WatchStub(self.channel), self.call_credentials, self.metadata
+    def _watch_stream_args(self) -> watch.StreamArgs:
+        """What each watch stream, including a reconnect, is opened with; the
+        endpoint comes back to _on_watch_stream_error if the stream fails."""
+        endpoint = self._select_endpoint()
+        stub = etcdrpc.WatchStub(endpoint.channel)
+        return stub, self.call_credentials, self.metadata, endpoint
 
-    def _on_watch_stream_error(self, err: Exception) -> None:
-        """Fail over to another endpoint when the watch stream broke on one."""
+    def _on_watch_stream_error(self, err: Exception, source: Any) -> None:
+        """Fail over to another endpoint when a watch stream broke on one."""
         if not self.failover or not isinstance(err, grpc.RpcError):
             return
-        if err.code() in _FAILED_EP_CODES:
-            self.endpoint_in_use.fail()
+        if err.code() not in _FAILED_EP_CODES or not isinstance(source, Endpoint):
+            return
+        # The endpoint the stream was opened on, which other calls may have
+        # left for a healthy one since: only a failure of the endpoint in
+        # use moves the client to another.
+        source.fail()
+        if source is self.endpoint_in_use:
             self._clear_old_stubs()
 
     def _renew_token_for_watcher(self) -> bool:
@@ -457,22 +465,19 @@ class MultiEndpointEtcd3Client:
         # second one would replace the first, and cancel_watch() would then
         # look for the first one's watches on the wrong watcher.
         with self._watcher_lock:
-            watcher = self._stubs.get("watcher")
-            if watcher is None:
-                watcher = self._stubs["watcher"] = self.get_watcher()
-        return cast(watch.Watcher, watcher)
+            if self._watcher is None:
+                self._watcher = self.get_watcher()
+            return self._watcher
 
     @watcher.setter
     def watcher(self, value: watch.Watcher) -> None:
-        self._stubs["watcher"] = value
+        with self._watcher_lock:
+            self._watcher = value
 
     def _clear_old_stubs(self) -> None:
-        # The watcher survives: it reopens its stream on the endpoint now in
-        # use and resumes its watches, which closing it would end.
-        watcher = self._stubs.get("watcher")
+        # The watcher is kept apart from the stubs and survives: it reopens
+        # its stream on the endpoint now in use and resumes its watches.
         self._stubs.clear()
-        if watcher is not None:
-            self._stubs["watcher"] = watcher
 
     @property
     def _current_endpoint_label(self) -> str:
@@ -491,29 +496,23 @@ class MultiEndpointEtcd3Client:
 
     @property
     def channel(self) -> grpc.Channel:
-        """
-        Get an available channel on the first node that's not failed.
+        """The gRPC channel of the endpoint to use (see _select_endpoint)."""
+        return self._select_endpoint().channel
 
-        Raises an exception if no node is available
-        """
-        if not self.failover:
-            # With nothing to fail over to, a failed endpoint is still the one
-            # to use: its gRPC channel reconnects by itself, so refusing it
-            # until time_retry passes would only keep the client down for that
-            # long after etcd is back.
-            return self.endpoint_in_use.channel
-        try:
-            return self.endpoint_in_use.use()
-        except ValueError:
-            pass
-        # We're failing over. We get the first non-failed channel
-        # we encounter, and use it by calling this function again,
-        # recursively
+    def _select_endpoint(self) -> Endpoint:
+        """The endpoint to use: the current one, unless it has failed and
+        failover is on, then the first one that has not failed."""
+        current = self.endpoint_in_use
+        if not self.failover or not current.is_failed():
+            # Without failover a failed endpoint is still the one to use: its
+            # gRPC channel reconnects by itself, so refusing it until
+            # time_retry passes would only keep the client down for that long
+            # after etcd is back.
+            return current
         for label, endpoint in self.endpoints.items():
-            if endpoint.is_failed():
-                continue
-            self._current_endpoint_label = label
-            return self.channel
+            if not endpoint.is_failed():
+                self._current_endpoint_label = label
+                return endpoint
         # Every endpoint has failed recently. Refusing them all until
         # time_retry passes would keep the client down for that long after
         # the cluster is back, so try the one that failed the longest ago:
@@ -521,13 +520,14 @@ class MultiEndpointEtcd3Client:
         # next one. Its gRPC channel reconnects by itself.
         label = min(self.endpoints, key=lambda lb: self.endpoints[lb].last_failed)
         self._current_endpoint_label = label
-        return self.endpoints[label].channel
+        return self.endpoints[label]
 
     def close(self) -> None:
         """Call the GRPC channel close semantics."""
-        possible_watcher = self._stubs.get("watcher")
-        if possible_watcher:
-            possible_watcher.close()
+        with self._watcher_lock:
+            watcher = self._watcher
+        if watcher is not None:
+            watcher.close()
         for endpoint in self.endpoints.values():
             endpoint.close()
 
