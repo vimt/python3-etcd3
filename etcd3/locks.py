@@ -54,6 +54,9 @@ class Lock:
         self.key = self.lock_prefix + self.name
         self.lease: Optional[Lease] = None
         self.revision: int = 0
+        # The latest compaction point etcd reported while waiting on the key.
+        # Revisions below it are gone, so a watch must not start before it.
+        self._compacted_revision: int = 0
         # store uuid as bytes, since it avoids having to decode each time we
         # need to compare
         self.uuid = uuid.uuid1().bytes
@@ -104,15 +107,19 @@ class Lock:
         return False
 
     def _wait_delete_event(self, timeout: Optional[float]) -> None:
+        start_revision = max(self.revision + 1, self._compacted_revision)
         try:
             event_iter, cancel = self.etcd_client.watch(
-                self.key, start_revision=self.revision + 1
+                self.key, start_revision=start_revision
             )
         except exceptions.WatchTimedOut:
             return
-        except exceptions.RevisionCompactedError:
-            # The holder's revision is older than the compaction point, so the
-            # caller retries and reads the key's current revision.
+        except exceptions.RevisionCompactedError as err:
+            # The holder's revision is older than the compaction point. Remember
+            # the point and return: acquire() tries the key again first, since a
+            # release before the compaction point is no longer visible to a
+            # watch, and the next watch then starts from the compaction point.
+            self._compacted_revision = err.compacted_revision
             return
 
         timer: Optional[threading.Timer]
@@ -130,7 +137,8 @@ class Lock:
 
                     cancel()
                     break
-        except exceptions.RevisionCompactedError:
+        except exceptions.RevisionCompactedError as err:
+            self._compacted_revision = err.compacted_revision
             if timer is not None:
                 timer.cancel()
 
