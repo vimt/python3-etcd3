@@ -96,19 +96,6 @@ _EXCEPTIONS_BY_CODE = {
     grpc.StatusCode.FAILED_PRECONDITION: exceptions.PreconditionFailedError,
 }
 
-#: Errors etcd returns for a token it no longer accepts; a new token fixes them.
-_EXPIRED_TOKEN_ERRORS = (
-    "etcdserver: invalid auth token",
-    "etcdserver: revision of auth store is old",
-)
-
-
-def _is_expired_token_error(message: str) -> bool:
-    # A watch cancel reason wraps the error ("rpc error: code = Unauthenticated
-    # desc = etcdserver: invalid auth token"), so match on the etcd error text.
-    return any(error in message for error in _EXPIRED_TOKEN_ERRORS)
-
-
 _FAILED_EP_CODES = [
     grpc.StatusCode.UNAVAILABLE,
     grpc.StatusCode.DEADLINE_EXCEEDED,
@@ -376,7 +363,7 @@ class MultiEndpointEtcd3Client:
         details = exc.details() if callable(getattr(exc, "details", None)) else None
         if code != grpc.StatusCode.UNAUTHENTICATED:
             return False
-        if not _is_expired_token_error(details or ""):
+        if not watch.is_expired_token_error(details or ""):
             return False
         try:
             self._authenticate()
@@ -417,7 +404,36 @@ class MultiEndpointEtcd3Client:
             timeout=self.timeout,
             call_credentials=self.call_credentials,
             metadata=self.metadata,
+            stream_factory=self._watch_stream_args,
+            renew_token=self._renew_token_for_watcher,
+            on_stream_error=self._on_watch_stream_error,
         )
+
+    def _watch_stream_args(
+        self,
+    ) -> Tuple[etcdrpc.WatchStub, Optional[grpc.CallCredentials], watch.Metadata]:
+        """What each watch stream, including a reconnect, is opened with."""
+        try:
+            channel = self.channel
+        except (ValueError, exceptions.NoServerAvailableError):
+            # Every endpoint is marked failed: keep trying the current one,
+            # whose gRPC channel reconnects on its own.
+            channel = self.endpoint_in_use.channel
+        return etcdrpc.WatchStub(channel), self.call_credentials, self.metadata
+
+    def _on_watch_stream_error(self, err: Exception) -> None:
+        """Fail over to another endpoint when the watch stream broke on one."""
+        if not self.failover or not isinstance(err, grpc.RpcError):
+            return
+        if err.code() in _FAILED_EP_CODES:
+            self.endpoint_in_use.fail()
+            self._clear_old_stubs()
+
+    def _renew_token_for_watcher(self) -> bool:
+        if self._user is None or self._password is None:
+            return False
+        self._authenticate()
+        return True
 
     @property
     def watcher(self) -> watch.Watcher:
@@ -431,10 +447,12 @@ class MultiEndpointEtcd3Client:
         self._stubs["watcher"] = value
 
     def _clear_old_stubs(self) -> None:
-        old_watcher = self._stubs.get("watcher")
+        # The watcher survives: it reopens its stream on the endpoint now in
+        # use and resumes its watches, which closing it would end.
+        watcher = self._stubs.get("watcher")
         self._stubs.clear()
-        if old_watcher:
-            old_watcher.close()
+        if watcher is not None:
+            self._stubs["watcher"] = watcher
 
     @property
     def _current_endpoint_label(self) -> str:
@@ -975,36 +993,6 @@ class MultiEndpointEtcd3Client:
             return self.watcher.add_callback(key, callback, **kwargs)
         except queue.Empty:
             raise exceptions.WatchTimedOut() from None
-        except exceptions.WatchCanceledError as err:
-            if not self._restart_watcher_for_expired_token(err):
-                raise
-        return self.watcher.add_callback(key, callback, **kwargs)
-
-    def _restart_watcher_for_expired_token(
-        self, err: exceptions.WatchCanceledError
-    ) -> bool:
-        """Get a new token and watch stream after a create refused for the token.
-
-        A watch stream keeps the token it was opened with, so a new token only
-        helps on a new stream. Restarting the stream would end the watches
-        already on it, so this is only done when there are none; otherwise the
-        refusal is raised. Returns whether the create can be retried.
-        """
-        if self._user is None or self._password is None:
-            return False
-        if not _is_expired_token_error(err.reason):
-            return False
-        watcher = self._stubs.get("watcher")
-        if watcher is not None and not watcher.is_idle():
-            return False
-        try:
-            self._authenticate()
-        except grpc.RpcError as auth_exc:
-            self._manage_grpc_errors(auth_exc)
-        if watcher is not None:
-            watcher.close()
-            del self._stubs["watcher"]
-        return True
 
     @_handle_errors
     def add_watch_prefix_callback(

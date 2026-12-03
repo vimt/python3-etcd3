@@ -2,6 +2,8 @@
 Tests for watch functionality.
 """
 
+import os
+import queue
 import threading
 import time
 from unittest import mock
@@ -13,6 +15,8 @@ import etcd3
 import etcd3.etcdrpc as etcdrpc
 import etcd3.exceptions
 import etcd3.utils as utils
+from etcd3.etcdrpc import kv_pb2
+from etcd3.watch import WatchResponse
 from tests.conftest import TestBase
 
 
@@ -26,9 +30,7 @@ class TestWatch(TestBase):
 
     def test_new_watch_error(self, etcd):
         # Trigger a failure while waiting on the new watch condition
-        with mock.patch.object(
-            etcd.watcher._new_watch_cond, "wait", side_effect=ValueError
-        ):
+        with mock.patch.object(etcd3.watch._Future, "wait", side_effect=ValueError):
             with pytest.raises(ValueError):
                 etcd.watch("/foo")
 
@@ -169,7 +171,9 @@ class TestWatch(TestBase):
             time.sleep(4)
             return []
 
-        foo_etcd.watcher._watch_stub.Watch = slow_watch_mock  # noqa
+        stub = mock.Mock()
+        stub.Watch = slow_watch_mock
+        foo_etcd.watcher._stream_factory = lambda: (stub, None, None)  # noqa
 
         with pytest.raises(etcd3.exceptions.WatchTimedOut):
             foo_etcd.watch("foo")
@@ -390,6 +394,17 @@ class TestWatch(TestBase):
             )
         assert exc_info.value.compacted_revision == compact_revision
 
+    def test_callback_can_add_a_watch(self, etcd):
+        added = threading.Event()
+
+        def callback(response):
+            etcd.add_watch_callback("/doot/nested-2", lambda r: None)
+            added.set()
+
+        etcd.add_watch_callback("/doot/nested-1", callback)
+        etcd.put("/doot/nested-1", "v")
+        assert added.wait(5)
+
     def test_refused_watch_create_raises(self, etcd):
         # etcd refuses a range whose end sorts before its start.
         with pytest.raises(etcd3.exceptions.WatchCanceledError):
@@ -558,10 +573,585 @@ class TestWatchCanceled:
             ]
         )
         try:
-            assert watcher.add_callback("/foo", callback) == 3
+            watcher.add_callback("/foo", callback)
             assert done.wait(5)
             assert isinstance(seen[0], etcd3.exceptions.WatchCanceledError)
             assert seen[0].reason == "permission denied"
             assert watcher.is_idle()
+        finally:
+            watcher.close()
+
+
+class FakeRpcError(grpc.RpcError):
+    def __init__(self, code, details=""):
+        self._code = code
+        self._details = details
+
+    def code(self):
+        return self._code
+
+    def details(self):
+        return self._details
+
+
+class FakeStream:
+    """One watch stream of FakeWatchServer; the test answers its requests."""
+
+    def __init__(self, index, request_iter, on_request):
+        self.index = index
+        self.requests = []
+        self._responses = queue.Queue()
+        self._on_request = on_request
+        self._request_iter = request_iter
+
+    def start(self):
+        threading.Thread(
+            target=self._read, args=(self._request_iter,), daemon=True
+        ).start()
+
+    def _read(self, request_iter):
+        for rq in request_iter:
+            self.requests.append(rq)
+            self._on_request(self, rq)
+
+    def send(self, **fields):
+        self._responses.put(etcdrpc.WatchResponse(**fields))
+
+    def fail(self, code, details=""):
+        self._responses.put(FakeRpcError(code, details))
+
+    def cancel(self):
+        self.fail(grpc.StatusCode.CANCELLED)
+
+    def __iter__(self):
+        while True:
+            item = self._responses.get()
+            if isinstance(item, Exception):
+                raise item
+            yield item
+
+
+class FakeWatchServer:
+    """Answers creates in order with increasing watch ids, per stream."""
+
+    def __init__(self, refuse=None):
+        self.streams = []
+        self._next_id = 100
+        # Called with (stream index, create request); returns a cancel reason
+        # to refuse the create, or None.
+        self._refuse = refuse
+
+    def Watch(self, request_iter, **kwargs):
+        stream = FakeStream(len(self.streams), request_iter, self._answer)
+        self.streams.append(stream)
+        stream.start()
+        return stream
+
+    def _answer(self, stream, rq):
+        if not rq.HasField("create_request"):
+            return
+        reason = self._refuse(stream.index, rq.create_request) if self._refuse else None
+        if reason is not None:
+            stream.send(created=True, canceled=True, watch_id=-1, cancel_reason=reason)
+            return
+        self._next_id += 1
+        stream.send(
+            created=True,
+            watch_id=self._next_id,
+            header=etcdrpc.ResponseHeader(revision=9),
+        )
+
+    def event(self, stream_index, watch_id, value, revision):
+        kv = kv_pb2.KeyValue(key=b"/foo", value=value, mod_revision=revision)
+        self.streams[stream_index].send(
+            watch_id=watch_id,
+            header=etcdrpc.ResponseHeader(revision=revision),
+            events=[kv_pb2.Event(type=kv_pb2.Event.PUT, kv=kv)],
+        )
+
+    def wait_streams(self, count, timeout=5):
+        deadline = time.time() + timeout
+        while len(self.streams) < count:
+            assert time.time() < deadline, f"no stream #{count}"
+            time.sleep(0.01)
+
+    def wait_requests(self, stream_index, count, timeout=5):
+        deadline = time.time() + timeout
+        while len(self.streams[stream_index].requests) < count:
+            assert time.time() < deadline, "request not received"
+            time.sleep(0.01)
+        return self.streams[stream_index].requests
+
+
+class Recorder:
+    def __init__(self):
+        self.values = []
+        self.errors = []
+        self.cond = threading.Condition()
+
+    def __call__(self, response):
+        with self.cond:
+            if isinstance(response, WatchResponse):
+                self.values.extend(e.value for e in response.events)
+            else:
+                self.errors.append(response)
+            self.cond.notify_all()
+
+    def wait(self, predicate, timeout=5):
+        with self.cond:
+            assert self.cond.wait_for(predicate, timeout), (self.values, self.errors)
+
+
+class TestWatchReconnect:
+    """A broken watch stream is reopened and its watches resumed."""
+
+    def _watcher(self, server, **kwargs):
+        return etcd3.watch.Watcher(
+            server, timeout=5, stream_factory=lambda: (server, None, None), **kwargs
+        )
+
+    def test_resumes_after_the_last_delivered_revision(self):
+        server = FakeWatchServer()
+        watcher = self._watcher(server)
+        recorder = Recorder()
+        try:
+            watch_id = watcher.add_callback("/foo", recorder, start_revision=3)
+            server.event(0, 101, b"a", revision=5)
+            recorder.wait(lambda: recorder.values == [b"a"])
+
+            server.streams[0].fail(grpc.StatusCode.UNAVAILABLE)
+            server.wait_streams(2)
+            resume = server.wait_requests(1, 1)[0].create_request
+            assert resume.key == b"/foo"
+            assert resume.start_revision == 6
+
+            server.event(1, 102, b"b", revision=6)
+            recorder.wait(lambda: recorder.values == [b"a", b"b"])
+            assert recorder.errors == []
+
+            # The id handed out first still cancels the resumed watch.
+            watcher.cancel(watch_id)
+            cancel = server.wait_requests(1, 2)[1].cancel_request
+            assert cancel.watch_id == 102
+        finally:
+            watcher.close()
+
+    def test_watch_from_now_resumes_after_its_creation(self):
+        server = FakeWatchServer()
+        watcher = self._watcher(server)
+        try:
+            watcher.add_callback("/foo", Recorder())
+            server.streams[0].fail(grpc.StatusCode.UNAVAILABLE)
+            server.wait_streams(2)
+            # Created at revision 9: events from 10 on were not delivered yet.
+            assert server.wait_requests(1, 1)[0].create_request.start_revision == 10
+        finally:
+            watcher.close()
+
+    def test_unanswered_create_is_sent_again(self):
+        class LosesFirstStream(FakeWatchServer):
+            def _answer(self, stream, rq):
+                if stream.index == 0:
+                    # The stream breaks before etcd answers the create.
+                    stream.fail(grpc.StatusCode.UNAVAILABLE)
+                    return
+                super()._answer(stream, rq)
+
+        server = LosesFirstStream()
+        watcher = self._watcher(server)
+        try:
+            assert isinstance(watcher.add_callback("/foo", Recorder()), int)
+            assert len(server.streams) == 2
+            assert server.streams[1].requests[0].create_request.key == b"/foo"
+        finally:
+            watcher.close()
+
+    def test_non_retryable_error_ends_the_watches(self):
+        server = FakeWatchServer()
+        watcher = self._watcher(server)
+        recorder = Recorder()
+        try:
+            watcher.add_callback("/foo", recorder)
+            server.streams[0].fail(grpc.StatusCode.PERMISSION_DENIED)
+            recorder.wait(lambda: recorder.errors)
+            assert recorder.errors[0].code() == grpc.StatusCode.PERMISSION_DENIED
+            time.sleep(0.3)
+            assert len(server.streams) == 1
+        finally:
+            watcher.close()
+
+    def test_reconnect_can_be_disabled(self):
+        server = FakeWatchServer()
+        watcher = self._watcher(server, reconnect=False)
+        recorder = Recorder()
+        try:
+            watcher.add_callback("/foo", recorder)
+            server.streams[0].fail(grpc.StatusCode.UNAVAILABLE)
+            recorder.wait(lambda: recorder.errors)
+            assert recorder.errors[0].code() == grpc.StatusCode.UNAVAILABLE
+            assert len(server.streams) == 1
+        finally:
+            watcher.close()
+
+    def test_compaction_while_disconnected_ends_the_watch(self):
+        server = FakeWatchServer()
+        watcher = self._watcher(server)
+        recorder = Recorder()
+        try:
+            watcher.add_callback("/foo", recorder, start_revision=3)
+            server.streams[0].fail(grpc.StatusCode.UNAVAILABLE)
+            server.wait_streams(2)
+            server.wait_requests(1, 1)
+            # etcd 3.5 creates the watch, then cancels it as compacted.
+            server.streams[1].send(watch_id=102, canceled=True, compact_revision=50)
+            recorder.wait(lambda: recorder.errors)
+            err = recorder.errors[0]
+            assert isinstance(err, etcd3.exceptions.RevisionCompactedError)
+            assert err.compacted_revision == 50
+            assert watcher.is_idle()
+        finally:
+            watcher.close()
+
+    def test_refused_token_on_resume_gets_a_new_token(self):
+        tokens = []
+
+        def refuse(stream_index, create):
+            if stream_index == 1:
+                return "rpc error: code = Unauthenticated desc = " + (
+                    "etcdserver: invalid auth token"
+                )
+            return None
+
+        server = FakeWatchServer(refuse=refuse)
+        watcher = self._watcher(server, renew_token=lambda: tokens.append(1) or True)
+        recorder = Recorder()
+        try:
+            watcher.add_callback("/foo", recorder)
+            server.streams[0].fail(grpc.StatusCode.UNAVAILABLE)
+            server.wait_streams(3)
+            server.wait_requests(2, 1)
+            assert tokens == [1]
+            server.event(2, 102, b"v", revision=12)
+            recorder.wait(lambda: recorder.values == [b"v"])
+            assert recorder.errors == []
+        finally:
+            watcher.close()
+
+    def test_close_while_reconnecting_ends_the_watches(self):
+        class DownServer(FakeWatchServer):
+            def Watch(self, request_iter, **kwargs):
+                if self.streams:
+                    raise FakeRpcError(grpc.StatusCode.UNAVAILABLE, "down")
+                return super().Watch(request_iter, **kwargs)
+
+        server = DownServer()
+        watcher = self._watcher(server)
+        recorder = Recorder()
+        watcher.add_callback("/foo", recorder)
+        loop = watcher._loop
+        server.streams[0].fail(grpc.StatusCode.UNAVAILABLE)
+        time.sleep(0.5)
+        watcher.close()
+        recorder.wait(lambda: recorder.errors == [None])
+        loop.join(timeout=5)
+        assert not loop.is_alive()
+
+
+class TestWatchLoopStateMachine:
+    """Drive the loop's handlers directly: no threads, fully deterministic."""
+
+    def _loop(self):
+        server = FakeWatchServer()
+        watcher = etcd3.watch.Watcher(
+            server, stream_factory=lambda: (server, None, None)
+        )
+        loop = etcd3.watch._WatchLoop(watcher)
+        loop._read_stream = lambda generation, call: None  # no reader thread
+        loop.dispatched = []
+        loop._dispatcher = mock.Mock()
+        loop._dispatcher.dispatch.side_effect = lambda cb, arg: loop.dispatched.append(
+            arg
+        )
+        return loop
+
+    def _sent(self, loop):
+        requests = []
+        while not loop._stream.requests.empty():
+            rq = loop._stream.requests.get_nowait()
+            if rq is not None:
+                requests.append(rq)
+        return requests
+
+    def _add(self, loop, start_revision=0):
+        watch = etcd3.watch._Watch(
+            len(loop._watches) + 100,
+            etcdrpc.WatchCreateRequest(key=b"/foo", start_revision=start_revision),
+            lambda arg: None,
+        )
+        future = etcd3.watch._Future()
+        loop._on_add(watch, future)
+        return watch, future
+
+    def _created(self, loop, server_id, revision=9):
+        loop._on_response(
+            loop._stream.generation,
+            etcdrpc.WatchResponse(
+                created=True,
+                watch_id=server_id,
+                header=etcdrpc.ResponseHeader(revision=revision),
+            ),
+        )
+
+    def test_events_of_a_replaced_stream_are_ignored(self):
+        loop = self._loop()
+        watch, future = self._add(loop)
+        self._created(loop, 1)
+        old = loop._stream.generation
+
+        loop._on_restart()
+        kv = kv_pb2.KeyValue(key=b"/foo", value=b"late", mod_revision=20)
+        loop._on_response(
+            old, etcdrpc.WatchResponse(watch_id=1, events=[kv_pb2.Event(kv=kv)])
+        )
+        loop._on_end(old, FakeRpcError(grpc.StatusCode.UNAVAILABLE))
+
+        assert loop.dispatched == []
+        assert loop._stream is not None and loop._stream.generation == old + 1
+        assert loop._reconnect_at is None
+        # The watch is re-created on the new stream from where it stood.
+        assert self._sent(loop)[0].create_request.start_revision == 10
+
+    def test_create_answered_after_the_caller_gave_up_is_cancelled(self):
+        loop = self._loop()
+        watch, future = self._add(loop)
+        self._sent(loop)
+        loop._on_abandon(watch)
+        self._created(loop, 5)
+
+        assert [rq.cancel_request.watch_id for rq in self._sent(loop)] == [5]
+        assert watch.id not in loop._watches
+
+    def test_cancel_while_reconnecting_does_not_resume_the_watch(self):
+        loop = self._loop()
+        watch, future = self._add(loop)
+        self._created(loop, 1)
+        loop._on_end(loop._stream.generation, FakeRpcError(grpc.StatusCode.UNAVAILABLE))
+        assert loop._stream is None and loop._reconnect_at is not None
+
+        loop._on_cancel(watch.id)
+        loop._open_stream()
+
+        assert self._sent(loop) == []
+
+    def test_cancel_before_the_resume_is_answered(self):
+        loop = self._loop()
+        watch, future = self._add(loop)
+        self._created(loop, 1)
+        loop._on_restart()
+        self._sent(loop)
+        loop._on_cancel(watch.id)
+        self._created(loop, 2)
+
+        assert [rq.cancel_request.watch_id for rq in self._sent(loop)] == [2]
+        assert loop._watches == {}
+
+    def test_unanswered_create_waits_for_the_next_stream(self):
+        loop = self._loop()
+        watch, future = self._add(loop)
+        loop._on_end(loop._stream.generation, FakeRpcError(grpc.StatusCode.UNAVAILABLE))
+        assert not future.wait(0)
+
+        loop._open_stream()
+        assert self._sent(loop)[0].create_request.key == b"/foo"
+        self._created(loop, 3)
+        assert future.wait(0) and future.value == watch.id
+
+
+class ModelEtcd(FakeWatchServer):
+    """Keeps every event and serves watches from any revision, like etcd."""
+
+    def __init__(self):
+        super().__init__()
+        self.lock = threading.Lock()
+        self.revision = 1
+        self.log = []  # (revision, value)
+        # stream index -> {server watch id: next revision to send}
+        self.live = {}
+
+    def _answer(self, stream, rq):
+        if rq.HasField("cancel_request"):
+            with self.lock:
+                self.live.get(stream.index, {}).pop(rq.cancel_request.watch_id, None)
+            return
+        create = rq.create_request
+        with self.lock:
+            self._next_id += 1
+            watch_id = self._next_id
+            start = create.start_revision or self.revision + 1
+            stream.send(
+                created=True,
+                watch_id=watch_id,
+                header=etcdrpc.ResponseHeader(revision=self.revision),
+            )
+            for revision, value in self.log:
+                if revision >= start:
+                    self._send_event(stream, watch_id, revision, value)
+            self.live.setdefault(stream.index, {})[watch_id] = True
+
+    def _send_event(self, stream, watch_id, revision, value):
+        kv = kv_pb2.KeyValue(key=b"/foo", value=value, mod_revision=revision)
+        stream.send(
+            watch_id=watch_id,
+            header=etcdrpc.ResponseHeader(revision=revision),
+            events=[kv_pb2.Event(type=kv_pb2.Event.PUT, kv=kv)],
+        )
+
+    def put(self, value):
+        with self.lock:
+            self.revision += 1
+            self.log.append((self.revision, value))
+            for index, watches in self.live.items():
+                for watch_id in watches:
+                    self._send_event(
+                        self.streams[index], watch_id, self.revision, value
+                    )
+
+    def wait_live(self, watches, timeout=5):
+        """Wait until the current stream carries `watches` watches."""
+        deadline = time.time() + timeout
+        while True:
+            with self.lock:
+                if (
+                    self.streams
+                    and len(self.live.get(len(self.streams) - 1, {})) == watches
+                ):
+                    return
+            assert time.time() < deadline, "watches not resumed"
+            time.sleep(0.005)
+
+    def break_stream(self):
+        """Break the current stream; False if it is already broken."""
+        with self.lock:
+            stream = self.streams[-1]
+            if self.live.pop(stream.index, None) is None:
+                return False
+        stream.fail(grpc.StatusCode.UNAVAILABLE)
+        return True
+
+
+class TestWatchResumeStress:
+    def test_random_disconnects_lose_and_repeat_nothing(self):
+        import random
+
+        rng = random.Random(int(os.environ.get("WATCH_STRESS_SEED", "1234")))
+        server = ModelEtcd()
+        watcher = etcd3.watch.Watcher(
+            server,
+            timeout=5,
+            stream_factory=lambda: (server, None, None),
+            max_backoff=0.05,
+        )
+        from_start, from_now = Recorder(), Recorder()
+        try:
+            watcher.add_callback("/foo", from_start, start_revision=1)
+            server.put(b"0")
+            watcher.add_callback("/foo", from_now)
+            expected = [b"0"]
+
+            def put(count):
+                for _ in range(count):
+                    value = str(len(expected)).encode()
+                    server.put(value)
+                    expected.append(value)
+
+            for _ in range(15):
+                server.wait_live(watches=2)
+                put(rng.randint(1, 20))
+                assert server.break_stream()
+                # Keep writing while disconnected: the resume must catch up.
+                put(rng.randint(0, 10))
+                time.sleep(rng.random() * 0.05)
+            server.wait_live(watches=2)
+            put(5)
+
+            from_start.wait(lambda: len(from_start.values) >= len(expected), timeout=20)
+            from_now.wait(lambda: len(from_now.values) >= len(expected) - 1, timeout=20)
+            time.sleep(0.2)
+            assert from_start.values == expected
+            assert from_now.values == expected[1:]
+            assert from_start.errors == [] and from_now.errors == []
+            assert len(server.streams) == 16
+        finally:
+            watcher.close()
+
+
+class TestWatchCallbacks:
+    def test_callback_can_add_a_watch(self):
+        # kragniz/python-etcd3#187: this used to deadlock.
+        server = FakeWatchServer()
+        watcher = etcd3.watch.Watcher(
+            server, timeout=5, stream_factory=lambda: (server, None, None)
+        )
+        added = []
+
+        def callback(response):
+            added.append(watcher.add_callback("/bar", lambda r: None))
+
+        try:
+            watcher.add_callback("/foo", callback)
+            server.event(0, 101, b"v", revision=10)
+            deadline = time.time() + 5
+            while not added and time.time() < deadline:
+                time.sleep(0.01)
+            assert len(added) == 1
+        finally:
+            watcher.close()
+
+    def test_refused_token_on_a_new_create_is_renewed_and_retried(self):
+        def refuse(stream_index, create):
+            if stream_index == 0 and create.key == b"/second":
+                return "rpc error: code = Unauthenticated desc = " + (
+                    "etcdserver: invalid auth token"
+                )
+            return None
+
+        server = FakeWatchServer(refuse=refuse)
+        renewed = []
+        watcher = etcd3.watch.Watcher(
+            server,
+            timeout=5,
+            stream_factory=lambda: (server, None, None),
+            renew_token=lambda: renewed.append(1) or True,
+        )
+        first = Recorder()
+        try:
+            watcher.add_callback("/first", first)
+            assert isinstance(watcher.add_callback("/second", Recorder()), int)
+            assert renewed == [1]
+            assert len(server.streams) == 2
+            # The first watch moved to the new stream with it.
+            keys = [rq.create_request.key for rq in server.streams[1].requests]
+            assert keys == [b"/first", b"/second"]
+            assert first.errors == []
+        finally:
+            watcher.close()
+
+    def test_a_fresh_token_refused_again_is_raised(self):
+        def refuse(stream_index, create):
+            return "rpc error: code = Unauthenticated desc = " + (
+                "etcdserver: invalid auth token"
+            )
+
+        server = FakeWatchServer(refuse=refuse)
+        watcher = etcd3.watch.Watcher(
+            server,
+            timeout=5,
+            stream_factory=lambda: (server, None, None),
+            renew_token=lambda: True,
+        )
+        try:
+            with pytest.raises(etcd3.exceptions.WatchCanceledError):
+                watcher.add_callback("/foo", Recorder())
+            assert len(server.streams) == 2
         finally:
             watcher.close()

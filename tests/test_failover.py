@@ -3,6 +3,7 @@ Tests for multi-endpoint failover functionality.
 """
 
 import os
+import time
 from unittest import mock
 from urllib.parse import urlparse
 
@@ -63,6 +64,8 @@ class TestFailoverClient:
         assert not etcd.endpoint_in_use.is_failed()
 
     def test_failover_during_watch(self, etcd):
+        broken = self.MockedException(grpc.StatusCode.UNAVAILABLE)
+
         class Interceptor(grpc.StreamStreamClientInterceptor):
             def intercept_stream_stream(
                 self, continuation, client_call_details, request_iterator
@@ -70,15 +73,10 @@ class TestFailoverClient:
                 response_iterator = continuation(client_call_details, request_iterator)
 
                 def new_iterator():
+                    # The watch gets created, then the endpoint goes away.
                     yield next(response_iterator)
-                    with etcd.watcher._new_watch_cond:
-                        while True:
-                            etcd.watcher._new_watch_cond.wait()
-                            if etcd.watcher._new_watch is None:
-                                break
-                    with response_iterator._state.condition:
-                        response_iterator._state.code = grpc.StatusCode.UNAVAILABLE
-                    yield next(response_iterator)
+                    response_iterator.cancel()
+                    raise broken
 
                 return new_iterator()
 
@@ -89,14 +87,16 @@ class TestFailoverClient:
         )
         with mock.patch.object(original_endpoint, "channel", failing_channel):
             iterator, cancel = etcd.watch("foo")
-            with pytest.raises(etcd3.exceptions.ConnectionFailedError):
-                next(iterator)
-        assert etcd.endpoint_in_use is original_endpoint
-        assert etcd.endpoint_in_use.is_failed()
-        cancel()
-        assert etcd.endpoint_in_use is not original_endpoint
+            # The watcher marks the endpoint failed and resumes the watch on
+            # another endpoint, without the caller seeing an error.
+            deadline = time.time() + 10
+            while etcd.endpoint_in_use is original_endpoint:
+                assert time.time() < deadline, "watch did not fail over"
+                time.sleep(0.05)
+        assert original_endpoint.is_failed()
         assert not etcd.endpoint_in_use.is_failed()
-        iterator, cancel = etcd.watch("foo")
+
         etcd.put("foo", b"foo")
-        assert next(iterator)
+        event = next(iterator)
+        assert event.value == b"foo"
         cancel()

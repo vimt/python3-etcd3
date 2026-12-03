@@ -296,32 +296,3 @@ class TestTokenRenewal:
 
         assert list(client.refresh_lease(1)) == [keepalive]
         client._authenticate.assert_called_once_with()
-
-    def test_watch_refused_for_the_token_restarts_an_idle_watcher(self):
-        client = self._client()
-        old_watcher = mock.Mock()
-        old_watcher.is_idle.return_value = True
-        old_watcher.add_callback.side_effect = etcd3.exceptions.WatchCanceledError(
-            "rpc error: code = Unauthenticated desc = etcdserver: invalid auth token"
-        )
-        new_watcher = mock.Mock()
-        new_watcher.add_callback.return_value = 7
-        client.watcher = old_watcher
-        client.get_watcher = mock.Mock(return_value=new_watcher)
-
-        assert client.add_watch_callback("/k", lambda r: None) == 7
-        client._authenticate.assert_called_once_with()
-        old_watcher.close.assert_called_once_with()
-
-    def test_watch_refused_for_the_token_keeps_a_busy_watcher(self):
-        client = self._client()
-        watcher = mock.Mock()
-        watcher.is_idle.return_value = False
-        watcher.add_callback.side_effect = etcd3.exceptions.WatchCanceledError(
-            "etcdserver: invalid auth token"
-        )
-        client.watcher = watcher
-
-        with pytest.raises(etcd3.exceptions.WatchCanceledError):
-            client.add_watch_callback("/k", lambda r: None)
-        watcher.close.assert_not_called()
