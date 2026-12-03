@@ -40,6 +40,10 @@ class Lock:
                     seconds; `None` waits forever. If the lock is not
                     acquired in time, entering the `with` block raises
                     :class:`.LockTimedOut`. Has no effect on :meth:`acquire`.
+                    It bounds the wait for the holder to release the lock:
+                    each request to etcd is bounded by the client's timeout,
+                    and without one may wait for as long as etcd does not
+                    answer.
     :type timeout: float or None
     """
 
@@ -72,14 +76,17 @@ class Lock:
     def acquire(self, timeout: Optional[float] = 10) -> bool:
         """Acquire the lock.
 
-        :params timeout: Maximum time to wait before returning. `None` means
-                         forever, any other value equal or greater than 0 is
-                         the number of seconds.
+        :params timeout: Maximum time to wait for the holder to release the
+                         lock. `None` means forever, any other value equal
+                         or greater than 0 is the number of seconds. Each
+                         request to etcd is bounded by the client's timeout
+                         instead, so with none set a request etcd does not
+                         answer can outlast it.
         :returns: True if the lock has been acquired, False otherwise.
 
         """
-        # One monotonic deadline bounds every step: the attempts, creating the
-        # watch and waiting on it.
+        # A monotonic deadline: a system clock change cannot stretch or cut
+        # the wait.
         deadline = None if timeout is None else time.monotonic() + timeout
 
         while True:
@@ -112,14 +119,10 @@ class Lock:
 
     def _wait_delete_event(self, deadline: Optional[float]) -> None:
         """Wait for the key to be deleted, until `deadline` (monotonic)."""
-
-        def remaining() -> Optional[float]:
-            return None if deadline is None else max(deadline - time.monotonic(), 0.0)
-
         start_revision = max(self.revision + 1, self._compacted_revision)
         try:
             event_iter, cancel = self.etcd_client.watch(
-                self.key, start_revision=start_revision, create_timeout=remaining()
+                self.key, start_revision=start_revision
             )
         except exceptions.WatchTimedOut:
             return
@@ -132,9 +135,8 @@ class Lock:
             return
 
         timer: Optional[threading.Timer] = None
-        left = remaining()
-        if left is not None:
-            timer = threading.Timer(left, cancel)
+        if deadline is not None:
+            timer = threading.Timer(max(deadline - time.monotonic(), 0.0), cancel)
             timer.start()
 
         try:

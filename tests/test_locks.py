@@ -169,30 +169,6 @@ class TestLockContextManager:
         release.assert_not_called()
 
 
-class TestLockDeadline:
-    def test_a_slow_watch_create_does_not_outlast_the_timeout(self):
-        # No client timeout, and etcd never answers the watch create.
-        meta = mock.Mock(mod_revision=7)
-        etcd_client = mock.Mock()
-        etcd_client.transaction.return_value = (False, [[(b"holder", meta)]])
-        create_timeouts = []
-
-        def watch(key, start_revision, create_timeout):
-            create_timeouts.append(create_timeout)
-            time.sleep(create_timeout)
-            raise etcd3.exceptions.WatchTimedOut()
-
-        etcd_client.watch.side_effect = watch
-        lock = etcd3.Lock("slow", ttl=10, etcd_client=etcd_client, timeout=0.5)
-
-        start = time.monotonic()
-        with pytest.raises(etcd3.exceptions.LockTimedOut):
-            with lock:
-                pytest.fail("entered the block without the lock")
-        assert time.monotonic() - start < 1.5
-        assert create_timeouts and all(t <= 0.5 for t in create_timeouts)
-
-
 class TestLockCompaction:
     """Waiting on a holder whose revision etcd has already compacted away."""
 
@@ -209,9 +185,7 @@ class TestLockCompaction:
 
         lock._wait_delete_event(deadline=time.monotonic() + 1)
 
-        etcd_client.watch.assert_called_once_with(
-            "/locks/compacted", start_revision=8, create_timeout=mock.ANY
-        )
+        etcd_client.watch.assert_called_once_with("/locks/compacted", start_revision=8)
 
     def test_next_watch_starts_from_the_compaction_point(self):
         etcd_client = mock.Mock()
@@ -225,8 +199,8 @@ class TestLockCompaction:
         lock._wait_delete_event(deadline=None)
 
         assert etcd_client.watch.call_args_list == [
-            mock.call("/locks/compacted", start_revision=8, create_timeout=None),
-            mock.call("/locks/compacted", start_revision=99, create_timeout=None),
+            mock.call("/locks/compacted", start_revision=8),
+            mock.call("/locks/compacted", start_revision=99),
         ]
 
     def test_compacted_watch_is_not_raised_to_the_caller(self):

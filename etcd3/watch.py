@@ -36,9 +36,6 @@ class WatchOptions(TypedDict, total=False):
     progress_notify: bool
     filters: Optional[Iterable["etcdrpc.WatchCreateRequest.FilterType"]]
     prev_kv: bool
-    #: Wait at most this many seconds for etcd to create the watch (bounded by
-    #: the client timeout too), raising WatchTimedOut after it.
-    create_timeout: Optional[float]
 
 
 _log = logging.getLogger(__name__)
@@ -212,17 +209,12 @@ class Watcher:
         progress_notify: bool = False,
         filters: Optional[Iterable["etcdrpc.WatchCreateRequest.FilterType"]] = None,
         prev_kv: bool = False,
-        create_timeout: Optional[float] = None,
     ) -> int:
         """Create a watch and return its id.
 
-        :param create_timeout: wait at most this many seconds for etcd to
-            create the watch, on top of the watcher's own timeout
-        :raises WatchTimedOut: if the watch is not created in time
+        :raises WatchTimedOut: if etcd does not create it within the
+            watcher's timeout
         """
-        wait = self.timeout
-        if create_timeout is not None:
-            wait = create_timeout if wait is None else min(wait, create_timeout)
         rq = self._create_watch_request(
             key,
             range_end=range_end,
@@ -243,7 +235,7 @@ class Watcher:
             loop.post("add", watch, future)
 
         try:
-            created = future.wait(wait)
+            created = future.wait(self.timeout)
         except BaseException:
             # Interrupted (KeyboardInterrupt, say): etcd may still create the
             # watch, which nobody could then cancel. The loop cancels it.

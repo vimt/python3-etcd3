@@ -1407,9 +1407,11 @@ class MultiEndpointEtcd3Client:
                     lock will be released after this time elapses, unless
                     refreshed
         :type ttl: int
-        :param timeout: how long ``with lock:`` waits to acquire the lock, in
-                        seconds; ``None`` waits forever. Raises
-                        :class:`.LockTimedOut` if not acquired in time
+        :param timeout: how long ``with lock:`` waits for the holder to
+                        release the lock, in seconds; ``None`` waits forever.
+                        Raises :class:`.LockTimedOut` if not acquired in time.
+                        Each request to etcd is bounded by the client's
+                        timeout instead
         :type timeout: float or None
         :returns: new lock
         :rtype: :class:`.Lock`
