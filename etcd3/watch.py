@@ -237,7 +237,9 @@ class Watcher:
                 self._loop.start()
             loop = self._loop
             watch = _Watch(next(self._ids), rq.create_request, callback)
-        loop.post("add", watch, future)
+            # Posted under the lock (see _post), so a close() cannot slip in
+            # between and leave the add on a loop that has stopped reading.
+            loop.post("add", watch, future)
 
         if not future.wait(wait):
             # etcd may still create it: the loop then cancels it.
@@ -256,12 +258,11 @@ class Watcher:
 
     def is_idle(self) -> bool:
         """Whether no watch is registered on this watcher."""
-        with self._life:
-            loop = self._loop
-        if loop is None:
-            return True
         future = _Future()
-        loop.post("idle", future)
+        with self._life:
+            if self._loop is None:
+                return True
+            self._loop.post("idle", future)
         future.wait(None)
         return bool(future.value)
 
@@ -272,14 +273,17 @@ class Watcher:
         """
         with self._life:
             loop, self._loop = self._loop, None
-        if loop is not None:
-            loop.post("close")
+            if loop is not None:
+                loop.post("close")
 
     def _post(self, kind: str, *args: Any) -> None:
+        # Choosing the loop and posting to it happen under one lock, as does
+        # close(): a command is then either queued before the loop's "close"
+        # (and handled, or failed by the shutdown) or goes to the next loop,
+        # never onto a loop that has stopped reading. post() never blocks.
         with self._life:
-            loop = self._loop
-        if loop is not None:
-            loop.post(kind, *args)
+            if self._loop is not None:
+                self._loop.post(kind, *args)
 
 
 class _Future:
@@ -542,8 +546,13 @@ class _WatchLoop(threading.Thread):
         self._token_renewed = False
         watch.server_id = rs.watch_id
         if watch.next_revision == 0:
-            # A watch "from now": its events start after this revision.
-            watch.next_revision = rs.header.revision + 1
+            # A watch "from now" resumes at this revision itself, as the Go
+            # client does: etcd 3.6 reads it after registering the watch, so a
+            # write in between is counted in it yet still to come on the
+            # stream. (Resuming one revision early can repeat an event from
+            # just before the watch; two writes in that window can still be
+            # missed.)
+            watch.next_revision = rs.header.revision
         self._watches[watch.id] = watch
         self._by_server_id[rs.watch_id] = watch
         if create.future is not None:

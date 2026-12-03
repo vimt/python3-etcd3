@@ -737,15 +737,16 @@ class TestWatchReconnect:
         finally:
             watcher.close()
 
-    def test_watch_from_now_resumes_after_its_creation(self):
+    def test_watch_from_now_resumes_at_its_creation_revision(self):
         server = FakeWatchServer()
         watcher = self._watcher(server)
         try:
             watcher.add_callback("/foo", Recorder())
             server.streams[0].fail(grpc.StatusCode.UNAVAILABLE)
             server.wait_streams(2)
-            # Created at revision 9: events from 10 on were not delivered yet.
-            assert server.wait_requests(1, 1)[0].create_request.start_revision == 10
+            # Created at revision 9: etcd 3.6 reads it after registering the
+            # watch, so the event at 9 itself may not have been delivered yet.
+            assert server.wait_requests(1, 1)[0].create_request.start_revision == 9
         finally:
             watcher.close()
 
@@ -919,8 +920,9 @@ class TestWatchLoopStateMachine:
         assert loop.dispatched == []
         assert loop._stream is not None and loop._stream.generation == old + 1
         assert loop._reconnect_at is None
-        # The watch is re-created on the new stream from where it stood.
-        assert self._sent(loop)[0].create_request.start_revision == 10
+        # The watch is re-created on the new stream from where it stood (its
+        # creation revision: the late event of the old stream was dropped).
+        assert self._sent(loop)[0].create_request.start_revision == 9
 
     def test_create_answered_after_the_caller_gave_up_is_cancelled(self):
         loop = self._loop()
@@ -1191,3 +1193,69 @@ class TestDroppedWatchIterator(TestBase):
         del events
         cancel()  # a second cancel is harmless
         self._wait_idle(etcd)
+
+
+class TestWatcherCloseRace:
+    def test_add_racing_close_does_not_wait_forever(self):
+        server = FakeWatchServer()
+        watcher = etcd3.watch.Watcher(
+            server, timeout=None, stream_factory=lambda: (server, None, None)
+        )
+        real_post = etcd3.watch._WatchLoop.post
+        closer = []
+
+        def post(loop, kind, *args):
+            if kind == "add" and not closer:
+                # close() runs on another thread right as the add is posted.
+                closer.append(threading.Thread(target=watcher.close))
+                closer[0].start()
+                closer[0].join(0.2)
+            real_post(loop, kind, *args)
+
+        result = {}
+
+        def add():
+            try:
+                result["id"] = watcher.add_callback("/foo", lambda _: None)
+            except Exception as err:
+                result["err"] = err
+
+        with mock.patch.object(etcd3.watch._WatchLoop, "post", post):
+            thread = threading.Thread(target=add, daemon=True)
+            thread.start()
+            thread.join(5)
+        assert not thread.is_alive(), "add_callback() is stuck on a closed loop"
+        closer[0].join(5)
+        # The add either made it before the close, which then ended it, or
+        # went to a new loop.
+        assert "id" in result or isinstance(
+            result["err"], etcd3.exceptions.WatchCanceledError
+        )
+        watcher.close()
+
+    def test_is_idle_racing_close_does_not_wait_forever(self):
+        server = FakeWatchServer()
+        watcher = etcd3.watch.Watcher(
+            server, timeout=5, stream_factory=lambda: (server, None, None)
+        )
+        watcher.add_callback("/foo", lambda _: None)
+        real_post = etcd3.watch._WatchLoop.post
+        closer = []
+
+        def post(loop, kind, *args):
+            if kind == "idle" and not closer:
+                closer.append(threading.Thread(target=watcher.close))
+                closer[0].start()
+                closer[0].join(0.2)
+            real_post(loop, kind, *args)
+
+        result = {}
+        with mock.patch.object(etcd3.watch._WatchLoop, "post", post):
+            thread = threading.Thread(
+                target=lambda: result.setdefault("idle", watcher.is_idle()),
+                daemon=True,
+            )
+            thread.start()
+            thread.join(5)
+        assert not thread.is_alive(), "is_idle() is stuck on a closed loop"
+        closer[0].join(5)
