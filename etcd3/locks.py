@@ -1,3 +1,4 @@
+import asyncio
 import threading
 import time
 import uuid
@@ -8,8 +9,9 @@ from . import etcdrpc, events, exceptions
 
 if TYPE_CHECKING:
     from ._common import KVMetadata
+    from .async_client import AsyncMultiEndpointEtcd3Client
     from .client import MultiEndpointEtcd3Client
-    from .leases import Lease
+    from .leases import AsyncLease, Lease
 
 
 class Lock:
@@ -188,3 +190,137 @@ class Lock:
         traceback: Optional[TracebackType],
     ) -> None:
         self.release()
+
+
+class AsyncLock:
+    """
+    A distributed lock of the asyncio client: :class:`Lock`, awaited.
+
+    .. code-block:: python
+
+        async with client.lock('toot', ttl=20, timeout=5) as lock:
+            await lock.refresh()
+
+    The parameters are those of :class:`Lock`.
+    """
+
+    lock_prefix = "/locks/"
+    etcd_client: "AsyncMultiEndpointEtcd3Client"
+
+    def __init__(
+        self,
+        name: str,
+        ttl: int = 60,
+        etcd_client: Optional["AsyncMultiEndpointEtcd3Client"] = None,
+        timeout: Optional[float] = 10,
+    ) -> None:
+        self.name = name
+        self.ttl = ttl
+        self.timeout = timeout
+        if etcd_client is not None:
+            self.etcd_client = etcd_client
+
+        self.key = self.lock_prefix + self.name
+        self.lease: Optional[AsyncLease] = None
+        self.revision: int = 0
+        # The latest compaction point etcd reported while waiting on the key.
+        self._compacted_revision: int = 0
+        self.uuid = uuid.uuid1().bytes
+
+    async def acquire(self, timeout: Optional[float] = 10) -> bool:
+        """Acquire the lock; see :meth:`Lock.acquire`.
+
+        :returns: True if the lock has been acquired, False otherwise.
+        """
+        deadline = None if timeout is None else time.monotonic() + timeout
+
+        while True:
+            if await self._try_acquire():
+                return True
+
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+
+            await self._wait_delete_event(deadline)
+
+    async def _try_acquire(self) -> bool:
+        self.lease = await self.etcd_client.lease(self.ttl)
+
+        success, metadata = await self.etcd_client.transaction(
+            compare=[self.etcd_client.transactions.create(self.key) == 0],
+            success=[self.etcd_client.transactions.put(self.key, self.uuid, lease=self.lease)],
+            failure=[self.etcd_client.transactions.get(self.key)],
+        )
+        if success is True:
+            put_response = cast(etcdrpc.ResponseOp, metadata[0])
+            self.revision = put_response.response_put.header.revision
+            return True
+        range_kvs = cast(List[Tuple[bytes, "KVMetadata"]], metadata[0])
+        self.revision = range_kvs[0][1].mod_revision
+        self.lease = None
+        return False
+
+    async def _wait_delete_event(self, deadline: Optional[float]) -> None:
+        """Wait for the key to be deleted, until `deadline` (monotonic)."""
+        start_revision = max(self.revision + 1, self._compacted_revision)
+        try:
+            event_iter, cancel = await self.etcd_client.watch(self.key, start_revision=start_revision)
+        except exceptions.WatchTimedOut:
+            return
+        except exceptions.RevisionCompactedError as err:
+            # See Lock._wait_delete_event.
+            self._compacted_revision = err.compacted_revision
+            return
+
+        async def deleted() -> None:
+            async for event in event_iter:
+                if isinstance(event, events.DeleteEvent):
+                    return
+
+        remaining = None if deadline is None else max(deadline - time.monotonic(), 0.0)
+        try:
+            await asyncio.wait_for(deleted(), remaining)
+        except asyncio.TimeoutError:
+            pass
+        except exceptions.RevisionCompactedError as err:
+            self._compacted_revision = err.compacted_revision
+        finally:
+            cancel()
+
+    async def release(self) -> bool:
+        """Release the lock."""
+        success, _ = await self.etcd_client.transaction(
+            compare=[self.etcd_client.transactions.value(self.key) == self.uuid],
+            success=[self.etcd_client.transactions.delete(self.key)],
+            failure=[],
+        )
+        return success
+
+    async def refresh(self) -> List[etcdrpc.LeaseKeepAliveResponse]:
+        """Refresh the time to live on this lock."""
+        if self.lease is not None:
+            return await self.lease.refresh()
+        raise ValueError("No lease associated with this lock - have you acquired the lock yet?")
+
+    async def is_acquired(self) -> bool:
+        """Check if this lock is currently acquired."""
+        uuid, _ = await self.etcd_client.get(self.key)
+
+        if uuid is None:
+            return False
+
+        return uuid == self.uuid
+
+    async def __aenter__(self) -> "AsyncLock":
+        # Never run the block without holding the lock.
+        if not await self.acquire(timeout=self.timeout):
+            raise exceptions.LockTimedOut(f"lock {self.name!r} not acquired within {self.timeout}s")
+        return self
+
+    async def __aexit__(
+        self,
+        exception_type: Optional[Type[BaseException]],
+        exception_value: Optional[BaseException],
+        traceback: Optional[TracebackType],
+    ) -> None:
+        await self.release()

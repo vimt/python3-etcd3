@@ -96,6 +96,29 @@ StreamArgs = Tuple[etcdrpc.WatchStub, Optional[grpc.CallCredentials], "Metadata"
 StreamFactory = Callable[[], StreamArgs]
 
 
+def _create_watch_request(
+    key: BytesOrStr,
+    range_end: Optional[BytesOrStr] = None,
+    start_revision: Optional[int] = None,
+    progress_notify: bool = False,
+    filters: Optional[Iterable["etcdrpc.WatchCreateRequest.FilterType"]] = None,
+    prev_kv: bool = False,
+) -> etcdrpc.WatchRequest:
+    create_watch = etcdrpc.WatchCreateRequest()
+    create_watch.key = utils.to_bytes(key)
+    if range_end is not None:
+        create_watch.range_end = utils.to_bytes(range_end)
+    if start_revision is not None:
+        create_watch.start_revision = start_revision
+    if progress_notify:
+        create_watch.progress_notify = progress_notify
+    if filters is not None:
+        create_watch.filters.extend(filters)
+    if prev_kv:
+        create_watch.prev_kv = prev_kv
+    return etcdrpc.WatchRequest(create_request=create_watch)
+
+
 class Watcher:
     """Runs all watches of a client over one gRPC stream.
 
@@ -154,29 +177,6 @@ class Watcher:
         # callback cancelling its own watch gets no response after it.
         self._cancelled_ids: Set[int] = set()
 
-    def _create_watch_request(
-        self,
-        key: BytesOrStr,
-        range_end: Optional[BytesOrStr] = None,
-        start_revision: Optional[int] = None,
-        progress_notify: bool = False,
-        filters: Optional[Iterable["etcdrpc.WatchCreateRequest.FilterType"]] = None,
-        prev_kv: bool = False,
-    ) -> etcdrpc.WatchRequest:
-        create_watch = etcdrpc.WatchCreateRequest()
-        create_watch.key = utils.to_bytes(key)
-        if range_end is not None:
-            create_watch.range_end = utils.to_bytes(range_end)
-        if start_revision is not None:
-            create_watch.start_revision = start_revision
-        if progress_notify:
-            create_watch.progress_notify = progress_notify
-        if filters is not None:
-            create_watch.filters.extend(filters)
-        if prev_kv:
-            create_watch.prev_kv = prev_kv
-        return etcdrpc.WatchRequest(create_request=create_watch)
-
     def add_callback(
         self,
         key: BytesOrStr,
@@ -192,7 +192,7 @@ class Watcher:
         :raises WatchTimedOut: if etcd does not create it within the
             watcher's timeout
         """
-        rq = self._create_watch_request(
+        rq = _create_watch_request(
             key,
             range_end=range_end,
             start_revision=start_revision,

@@ -113,6 +113,17 @@ class TestAuth:
         finally:
             await client.close()
 
+    async def test_async_expired_token_is_renewed_for_a_new_watch_stream(self, auth_enabled):
+        client = await new_async_client(user=USER, password=PASSWORD)
+        try:
+            client.metadata = (("token", "expired"),)
+            events, cancel = await client.watch("/doot/auth-renew-watch")
+            await client.put("/doot/auth-renew-watch", "v")
+            assert (await events.__anext__()).value == b"v"
+            cancel()
+        finally:
+            await client.close()
+
     async def test_async_client_wrong_password(self, auth_enabled):
         with pytest.raises(grpc.RpcError) as excinfo:
             await new_async_client(user=USER, password="wrong")

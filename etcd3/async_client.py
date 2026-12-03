@@ -8,8 +8,10 @@ A client belongs to the event loop it is first used in, as its grpc.aio
 channels do: use it from that loop only.
 """
 
+import asyncio
 import functools
 import random
+import weakref
 from typing import (
     IO,
     TYPE_CHECKING,
@@ -32,7 +34,7 @@ from typing import (
 import grpc
 import grpc.aio
 
-from . import _common, etcdrpc, transactions, utils
+from . import _common, etcdrpc, exceptions, transactions, utils
 from ._common import (
     Alarm,
     Endpoint,
@@ -48,15 +50,24 @@ from ._common import (
     Transactions,
     TxnResponseItem,
 )
+from .async_watch import AsyncWatchCallback, AsyncWatcher
+from .events import Event
 from .leases import AsyncLease
+from .locks import AsyncLock
 from .members import AsyncMember
 from .utils import BytesOrStr, LeaseLike
+from .watch import WatchCallbackArg, WatchOptions, WatchResponse
 
 if TYPE_CHECKING:
     from typing_extensions import Unpack
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 _C = TypeVar("_C", bound="AsyncMultiEndpointEtcd3Client")
+
+#: Async iterator of watch events and a function cancelling the watch.
+AsyncEventsAndCancel = Tuple[AsyncIterator[Event], Callable[[], None]]
+#: Async iterator of watch responses and a function cancelling the watch.
+AsyncResponsesAndCancel = Tuple[AsyncIterator[WatchResponse], Callable[[], None]]
 
 
 def _handle_errors(payload: _F) -> _F:
@@ -118,6 +129,8 @@ class AsyncMultiEndpointEtcd3Client:
 
         # Cache GRPC stubs here
         self._stubs: Dict[str, Any] = {}
+        # The watcher outlives endpoint changes, so it is not a stub.
+        self._watcher: Optional[AsyncWatcher] = None
 
         if not endpoints:
             raise ValueError("At least one endpoint is required")
@@ -205,7 +218,48 @@ class AsyncMultiEndpointEtcd3Client:
     def maintenancestub(self) -> Any:
         return self._get_stub("maintenancestub", etcdrpc.MaintenanceStub)
 
+    def get_watcher(self) -> AsyncWatcher:
+        return AsyncWatcher(
+            etcdrpc.WatchStub(self.channel),
+            timeout=self.timeout,
+            call_credentials=self.call_credentials,
+            metadata=self.metadata,
+            stream_factory=self._watch_stream_args,
+            renew_token=self._renew_token_for_watcher,
+            on_stream_error=self._on_watch_stream_error,
+        )
+
+    def _watch_stream_args(self) -> Tuple[Any, Optional[grpc.CallCredentials], Any]:
+        """What each watch stream, including a reconnect, is opened with."""
+        return etcdrpc.WatchStub(self.channel), self.call_credentials, self.metadata
+
+    def _on_watch_stream_error(self, err: Exception) -> None:
+        """Fail over to another endpoint when the watch stream broke on one."""
+        if not self.failover or not isinstance(err, grpc.RpcError):
+            return
+        if err.code() in _common.FAILED_EP_CODES:
+            self.endpoint_in_use.fail()
+            self._clear_old_stubs()
+
+    async def _renew_token_for_watcher(self) -> bool:
+        if self._user is None or self._password is None:
+            return False
+        await self._authenticate()
+        return True
+
+    @property
+    def watcher(self) -> AsyncWatcher:
+        if self._watcher is None:
+            self._watcher = self.get_watcher()
+        return self._watcher
+
+    @watcher.setter
+    def watcher(self, value: AsyncWatcher) -> None:
+        self._watcher = value
+
     def _clear_old_stubs(self) -> None:
+        # The watcher is kept apart from the stubs and survives: it reopens
+        # its stream on the endpoint now in use and resumes its watches.
         self._stubs.clear()
 
     @property
@@ -235,7 +289,9 @@ class AsyncMultiEndpointEtcd3Client:
         return self.endpoints[label]
 
     async def close(self) -> None:
-        """Close the client's grpc.aio channels."""
+        """End the watches, then close the client's grpc.aio channels."""
+        if self._watcher is not None:
+            await self._watcher.close()
         for endpoint in self.endpoints.values():
             await endpoint.aclose()
 
@@ -460,6 +516,178 @@ class AsyncMultiEndpointEtcd3Client:
         )
 
     @_handle_errors
+    async def add_watch_callback(
+        self, key: BytesOrStr, callback: AsyncWatchCallback, **kwargs: "Unpack[WatchOptions]"
+    ) -> int:
+        """
+        Watch a key or range of keys and call a callback on every response.
+
+        The callback, a function or a coroutine function, runs on the event
+        loop and must not block it; see :meth:`.MultiEndpointEtcd3Client.add_watch_callback`.
+
+        :param key: key to watch
+        :param callback: callback function
+        :returns: watch_id, to cancel the watch with
+        """
+        await self._ensure_token()
+        return await self.watcher.add_callback(key, callback, **kwargs)
+
+    @_handle_errors
+    async def add_watch_prefix_callback(
+        self, key_prefix: BytesOrStr, callback: AsyncWatchCallback, **kwargs: "Unpack[WatchOptions]"
+    ) -> int:
+        """
+        Watch a prefix and call a callback on every response.
+
+        :param key_prefix: prefix to watch
+        :param callback: callback function
+        :returns: watch_id, to cancel the watch with
+        """
+        kwargs["range_end"] = utils.prefix_range_end(utils.to_bytes(key_prefix))
+        return await self.add_watch_callback(key_prefix, callback, **kwargs)
+
+    @_handle_errors
+    async def watch_response(self, key: BytesOrStr, **kwargs: "Unpack[WatchOptions]") -> AsyncResponsesAndCancel:
+        """
+        Watch a key.
+
+        .. code-block:: python
+
+            responses, cancel = await client.watch_response('/doot/key')
+            async for response in responses:
+                print(response)
+
+        :returns: tuple of ``responses`` and ``cancel``; ``cancel()``
+                  ends the watch (it is not awaited)
+        """
+        response_queue: asyncio.Queue[WatchCallbackArg] = asyncio.Queue()
+        watch_id = await self.add_watch_callback(key, response_queue.put_nowait, **kwargs)
+        watcher = self.watcher
+        canceled = False
+
+        def cancel() -> None:
+            nonlocal canceled
+            canceled = True
+            response_queue.put_nowait(None)
+            watcher.cancel(watch_id)  # a second cancel is harmless
+
+        async def iterator() -> AsyncIterator[WatchResponse]:
+            nonlocal canceled
+            try:
+                while not canceled:
+                    response = await response_queue.get()
+                    if response is None:
+                        canceled = True
+                    elif isinstance(response, Exception):
+                        canceled = True
+                        raise response
+                    elif not canceled:
+                        yield response
+            except grpc.RpcError as exc:
+                self._manage_grpc_errors(exc)
+
+        responses = iterator()
+        # A dropped iterator cancels its watch when garbage collected (see the
+        # sync client); Watcher.cancel() may run from any thread.
+        weakref.finalize(responses, watcher.cancel, watch_id).atexit = False
+        return responses, cancel
+
+    async def watch(self, key: BytesOrStr, **kwargs: "Unpack[WatchOptions]") -> AsyncEventsAndCancel:
+        """
+        Watch a key.
+
+        .. code-block:: python
+
+            events, cancel = await client.watch('/doot/key')
+            async for event in events:
+                print(event)
+
+        :returns: tuple of ``events`` and ``cancel``
+        """
+        responses, cancel = await self.watch_response(key, **kwargs)
+        return _events_of(responses), cancel
+
+    async def watch_prefix_response(
+        self, key_prefix: BytesOrStr, **kwargs: "Unpack[WatchOptions]"
+    ) -> AsyncResponsesAndCancel:
+        """
+        Watch a range of keys with a prefix.
+
+        :returns: tuple of ``responses`` and ``cancel``
+        """
+        kwargs["range_end"] = utils.prefix_range_end(utils.to_bytes(key_prefix))
+        return await self.watch_response(key_prefix, **kwargs)
+
+    async def watch_prefix(self, key_prefix: BytesOrStr, **kwargs: "Unpack[WatchOptions]") -> AsyncEventsAndCancel:
+        """
+        Watch a range of keys with a prefix.
+
+        :returns: tuple of ``events`` and ``cancel``
+        """
+        kwargs["range_end"] = utils.prefix_range_end(utils.to_bytes(key_prefix))
+        return await self.watch(key_prefix, **kwargs)
+
+    @_handle_errors
+    async def watch_once_response(
+        self, key: BytesOrStr, timeout: Optional[float] = None, **kwargs: "Unpack[WatchOptions]"
+    ) -> WatchResponse:
+        """
+        Watch a key and stop after the first response.
+
+        :param timeout: (optional) timeout in seconds; raises
+                        ``WatchTimedOut`` if no response came in time
+        """
+        response_queue: asyncio.Queue[WatchCallbackArg] = asyncio.Queue()
+        watch_id = await self.add_watch_callback(key, response_queue.put_nowait, **kwargs)
+        try:
+            response = await asyncio.wait_for(response_queue.get(), timeout)
+        except asyncio.TimeoutError:
+            raise exceptions.WatchTimedOut() from None
+        finally:
+            self.cancel_watch(watch_id)
+
+        # The callback is also handed the error that ended the watch, or None
+        # when the stream closed.
+        if isinstance(response, Exception):
+            raise response
+        if response is None:
+            raise exceptions.Etcd3Exception("watch ended before a response arrived")
+        return response
+
+    async def watch_once(
+        self, key: BytesOrStr, timeout: Optional[float] = None, **kwargs: "Unpack[WatchOptions]"
+    ) -> Event:
+        """
+        Watch a key and stop after the first event.
+
+        :param timeout: (optional) timeout in seconds
+        """
+        response = await self.watch_once_response(key, timeout=timeout, **kwargs)
+        return response.events[0]
+
+    async def watch_prefix_once_response(
+        self, key_prefix: BytesOrStr, timeout: Optional[float] = None, **kwargs: "Unpack[WatchOptions]"
+    ) -> WatchResponse:
+        """Watch a range of keys with a prefix and stop after the first response."""
+        kwargs["range_end"] = utils.prefix_range_end(utils.to_bytes(key_prefix))
+        return await self.watch_once_response(key_prefix, timeout=timeout, **kwargs)
+
+    async def watch_prefix_once(
+        self, key_prefix: BytesOrStr, timeout: Optional[float] = None, **kwargs: "Unpack[WatchOptions]"
+    ) -> Event:
+        """Watch a range of keys with a prefix and stop after the first event."""
+        kwargs["range_end"] = utils.prefix_range_end(utils.to_bytes(key_prefix))
+        return await self.watch_once(key_prefix, timeout=timeout, **kwargs)
+
+    def cancel_watch(self, watch_id: int) -> None:
+        """
+        Stop watching a key or range of keys (not awaited).
+
+        :param watch_id: watch_id returned by ``add_watch_callback``
+        """
+        self.watcher.cancel(watch_id)
+
+    @_handle_errors
     async def transaction(
         self,
         compare: Iterable[transactions.BaseCompare],
@@ -538,6 +766,20 @@ class AsyncMultiEndpointEtcd3Client:
     async def get_lease_info(self, lease_id: int) -> etcdrpc.LeaseTimeToLiveResponse:
         ttl_request = etcdrpc.LeaseTimeToLiveRequest(ID=lease_id, keys=True)
         return cast(etcdrpc.LeaseTimeToLiveResponse, await self._call(self.leasestub.LeaseTimeToLive, ttl_request))
+
+    def lock(self, name: str, ttl: int = 60, timeout: Optional[float] = 10) -> AsyncLock:
+        """
+        Create a new lock: ``async with client.lock('name') as lock:``.
+
+        :param name: name of the lock
+        :param ttl: length of time for the lock to live for in seconds, unless
+                    refreshed
+        :param timeout: how long ``async with`` waits for the holder to
+                        release the lock, in seconds; ``None`` waits forever.
+                        Raises :class:`.LockTimedOut` if not acquired in time
+        :rtype: :class:`.AsyncLock`
+        """
+        return AsyncLock(name, ttl=ttl, etcd_client=self, timeout=timeout)
 
     @_handle_errors
     async def add_member(self, urls: List[str]) -> AsyncMember:
@@ -742,3 +984,9 @@ async def async_client(
             await client.close()
             raise
     return client
+
+
+async def _events_of(responses: AsyncIterator[WatchResponse]) -> AsyncIterator[Event]:
+    async for response in responses:
+        for event in response.events:
+            yield event

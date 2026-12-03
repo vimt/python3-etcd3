@@ -3,6 +3,8 @@ Tests for the asyncio client against a real etcd, and its parity with the
 sync client.
 """
 
+import asyncio
+import gc
 import inspect
 import io
 
@@ -10,7 +12,11 @@ import grpc
 import pytest
 
 import etcd3
+import etcd3.async_watch
+import etcd3.etcdrpc as etcdrpc
 import etcd3.exceptions
+import etcd3.watch
+from etcd3.etcdrpc import kv_pb2
 from tests.conftest import delete_keys_definitely, new_async_client
 
 
@@ -158,23 +164,8 @@ class TestAsyncErrors:
             etcd3.AsyncEtcd3Client(user="usr")
 
 
-# Sync methods the asyncio client does not have yet.
-PENDING = {
-    "add_watch_callback",
-    "add_watch_prefix_callback",
-    "cancel_watch",
-    "get_watcher",
-    "lock",
-    "watch",
-    "watch_once",
-    "watch_once_response",
-    "watch_prefix",
-    "watch_prefix_once",
-    "watch_prefix_once_response",
-    "watch_prefix_response",
-    "watch_response",
-    "watcher",
-}
+# Methods of the asyncio classes that are called without await.
+NOT_AWAITED = {"cancel", "cancel_watch", "get_secure_creds", "get_watcher", "lock", "restart"}
 
 
 def _public(cls):
@@ -192,12 +183,14 @@ def _params(func):
         (etcd3.Etcd3Client, etcd3.AsyncEtcd3Client),
         (etcd3.Lease, etcd3.AsyncLease),
         (etcd3.Member, etcd3.AsyncMember),
+        (etcd3.Lock, etcd3.AsyncLock),
+        (etcd3.watch.Watcher, etcd3.async_watch.AsyncWatcher),
     ],
 )
 def test_async_api_matches_the_sync_one(sync_cls, async_cls):
     """Every public method of the sync class has an asyncio counterpart with
     the same parameters, so the two APIs cannot drift apart."""
-    sync_names = _public(sync_cls) - PENDING
+    sync_names = _public(sync_cls)
     assert sync_names == _public(async_cls)
     for name in sync_names | {"__init__"}:
         sync_attr = inspect.getattr_static(sync_cls, name)
@@ -207,7 +200,323 @@ def test_async_api_matches_the_sync_one(sync_cls, async_cls):
             func = getattr(sync_attr, "__func__", sync_attr)
             afunc = getattr(async_attr, "__func__", async_attr)
             assert _params(func) == _params(afunc), name
+            if name in NOT_AWAITED:
+                assert not inspect.iscoroutinefunction(afunc), name
 
 
 def test_async_client_factory_matches_client():
     assert _params(etcd3.client) == _params(etcd3.async_client)
+
+
+async def wait_for(predicate, timeout=5):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        assert asyncio.get_running_loop().time() < deadline, "condition not met"
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.integration
+class TestAsyncWatch:
+    async def test_watch_events(self, aetcd):
+        events, cancel = await aetcd.watch("/doot/w")
+        await aetcd.put("/doot/w", "1")
+        await aetcd.put("/doot/w", "2")
+        await aetcd.delete("/doot/w")
+        seen = []
+        async for event in events:
+            seen.append((type(event).__name__, event.value))
+            if len(seen) == 3:
+                cancel()
+        assert seen == [("PutEvent", b"1"), ("PutEvent", b"2"), ("DeleteEvent", b"")]
+
+    async def test_watch_prefix(self, aetcd):
+        events, cancel = await aetcd.watch_prefix("/doot/wp/")
+        await aetcd.put("/doot/wp/a", "1")
+        await aetcd.put("/doot/other", "x")
+        await aetcd.put("/doot/wp/b", "2")
+        keys = []
+        async for event in events:
+            keys.append(event.key)
+            if len(keys) == 2:
+                break
+        cancel()
+        assert keys == [b"/doot/wp/a", b"/doot/wp/b"]
+
+    async def test_watch_from_a_revision(self, aetcd):
+        revision = (await aetcd.put("/doot/wr", "old")).header.revision
+        await aetcd.put("/doot/wr", "new")
+        event = await aetcd.watch_once("/doot/wr", timeout=5, start_revision=revision)
+        assert event.value == b"old"
+
+    async def test_watch_once(self, aetcd):
+        async def put_later():
+            await asyncio.sleep(0.2)
+            await aetcd.put("/doot/wo", "v")
+
+        task = asyncio.create_task(put_later())
+        event = await aetcd.watch_once("/doot/wo", timeout=5)
+        await task
+        assert event.value == b"v"
+        with pytest.raises(etcd3.exceptions.WatchTimedOut):
+            await aetcd.watch_once("/doot/wo", timeout=0.2)
+        assert await aetcd.watcher.is_idle()
+
+    async def test_callbacks_plain_and_coroutine_run_in_order(self, aetcd):
+        seen = []
+
+        async def slow(response):
+            await asyncio.sleep(0.05)
+            seen.append(("slow", response.events[0].value))
+
+        fast_id = await aetcd.add_watch_callback("/doot/cb", lambda r: seen.append(("fast", r.events[0].value)))
+        slow_id = await aetcd.add_watch_callback("/doot/cb", slow)
+        await aetcd.put("/doot/cb", "1")
+        await aetcd.put("/doot/cb", "2")
+        await wait_for(lambda: len(seen) == 4)
+        # One callback at a time: a coroutine callback is awaited first.
+        assert [v for _, v in seen] == [b"1", b"1", b"2", b"2"]
+        aetcd.cancel_watch(fast_id)
+        aetcd.cancel_watch(slow_id)
+        assert await aetcd.watcher.is_idle()
+
+    async def test_callback_cancels_its_own_watch(self, aetcd):
+        seen = []
+
+        def callback(response):
+            seen.append(response)
+            aetcd.cancel_watch(watch_id)
+
+        watch_id = await aetcd.add_watch_callback("/doot/self", callback)
+        await aetcd.put("/doot/self", "1")
+        await aetcd.put("/doot/self", "2")
+        await wait_for(lambda: seen)
+        await asyncio.sleep(0.2)
+        assert len(seen) == 1
+        assert await aetcd.watcher.is_idle()
+
+    async def test_compacted_revision(self, aetcd):
+        first = (await aetcd.put("/doot/wc", "1")).header.revision
+        last = (await aetcd.put("/doot/wc", "2")).header.revision
+        await aetcd.compact(last)
+        with pytest.raises(etcd3.exceptions.RevisionCompactedError):
+            await aetcd.watch_once("/doot/wc", timeout=5, start_revision=first)
+
+    async def test_dropped_iterator_cancels_its_watch(self, aetcd):
+        events, cancel = await aetcd.watch("/doot/dropped")
+        assert not await aetcd.watcher.is_idle()
+        del events, cancel
+        gc.collect()
+        for _ in range(100):
+            if await aetcd.watcher.is_idle():
+                break
+            await asyncio.sleep(0.02)
+        assert await aetcd.watcher.is_idle()
+
+    async def test_close_ends_the_watches(self, aetcd):
+        seen = []
+        await aetcd.add_watch_callback("/doot/closing", seen.append)
+        await aetcd.watcher.close()
+        assert seen == [None]
+
+    async def test_cancelled_add_leaves_no_watch(self, aetcd):
+        task = asyncio.create_task(aetcd.add_watch_callback("/doot/cancelled", lambda r: None))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        for _ in range(100):
+            if await aetcd.watcher.is_idle():
+                break
+            await asyncio.sleep(0.02)
+        assert await aetcd.watcher.is_idle()
+
+
+@pytest.mark.integration
+class TestAsyncLock:
+    async def test_lock_acquire_release(self, aetcd):
+        async with aetcd.lock("alock", ttl=10) as lock:
+            assert await lock.is_acquired()
+            assert (await lock.refresh())[0].TTL == 10
+        assert not await lock.is_acquired()
+
+    async def test_lock_timeout(self, aetcd):
+        holder = aetcd.lock("alock2", ttl=10)
+        assert await holder.acquire()
+        try:
+            with pytest.raises(etcd3.exceptions.LockTimedOut):
+                async with aetcd.lock("alock2", ttl=10, timeout=0.3):
+                    pass
+            assert await aetcd.lock("alock2").acquire(timeout=0.2) is False
+        finally:
+            await holder.release()
+
+    async def test_lock_waits_for_the_holder(self, aetcd):
+        holder = aetcd.lock("alock3", ttl=10)
+        assert await holder.acquire()
+
+        async def release_later():
+            await asyncio.sleep(0.3)
+            await holder.release()
+
+        task = asyncio.create_task(release_later())
+        waiter = aetcd.lock("alock3", ttl=10)
+        assert await waiter.acquire(timeout=5)
+        await task
+        await waiter.release()
+
+
+class FakeRpcError(grpc.RpcError):
+    def __init__(self, code, details=""):
+        self._code = code
+        self._details = details
+
+    def code(self):
+        return self._code
+
+    def details(self):
+        return self._details
+
+
+class AsyncFakeStream:
+    """One stream of AsyncFakeWatchServer, as a grpc.aio call."""
+
+    def __init__(self, server, index, request_iter):
+        self.index = index
+        self.requests = []
+        self._server = server
+        self._responses = asyncio.Queue()
+        self._reader = asyncio.get_running_loop().create_task(self._read(request_iter))
+
+    async def _read(self, request_iter):
+        async for rq in request_iter:
+            self.requests.append(rq)
+            self._server.answer(self, rq)
+
+    def send(self, **fields):
+        self._responses.put_nowait(etcdrpc.WatchResponse(**fields))
+
+    def fail(self, code, details=""):
+        self._responses.put_nowait(FakeRpcError(code, details))
+
+    def cancel(self):
+        self._reader.cancel()
+        self._responses.put_nowait(asyncio.CancelledError())
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        item = await self._responses.get()
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+
+class AsyncFakeWatchServer:
+    """Answers creates in order with increasing watch ids, per stream."""
+
+    def __init__(self, refuse=None):
+        self.streams = []
+        self._next_id = 100
+        self._refuse = refuse
+
+    def Watch(self, request_iter, **kwargs):
+        self.streams.append(AsyncFakeStream(self, len(self.streams), request_iter))
+        return self.streams[-1]
+
+    def answer(self, stream, rq):
+        if not rq.HasField("create_request"):
+            return
+        reason = self._refuse(stream.index) if self._refuse else None
+        if reason is not None:
+            stream.send(created=True, canceled=True, watch_id=-1, cancel_reason=reason)
+            return
+        self._next_id += 1
+        stream.send(created=True, watch_id=self._next_id, header=etcdrpc.ResponseHeader(revision=9))
+
+    def event(self, stream_index, watch_id, value, revision):
+        kv = kv_pb2.KeyValue(key=b"/foo", value=value, mod_revision=revision)
+        self.streams[stream_index].send(
+            watch_id=watch_id,
+            header=etcdrpc.ResponseHeader(revision=revision),
+            events=[kv_pb2.Event(type=kv_pb2.Event.PUT, kv=kv)],
+        )
+
+
+class TestAsyncWatcherReconnect:
+    """The asyncio driver of the shared watch state machine."""
+
+    def _watcher(self, server, **kwargs):
+        return etcd3.async_watch.AsyncWatcher(server, timeout=5, stream_factory=lambda: (server, None, None), **kwargs)
+
+    async def test_resumes_after_the_last_delivered_revision(self):
+        server = AsyncFakeWatchServer()
+        watcher = self._watcher(server)
+        values = []
+        try:
+            watch_id = await watcher.add_callback("/foo", lambda r: values.append(r.events[0].value), start_revision=3)
+            server.event(0, 101, b"a", revision=5)
+            await wait_for(lambda: values == [b"a"])
+
+            server.streams[0].fail(grpc.StatusCode.UNAVAILABLE)
+            await wait_for(lambda: len(server.streams) == 2 and server.streams[1].requests)
+            assert server.streams[1].requests[0].create_request.start_revision == 6
+
+            server.event(1, 102, b"b", revision=6)
+            await wait_for(lambda: values == [b"a", b"b"])
+            watcher.cancel(watch_id)
+            await wait_for(lambda: len(server.streams[1].requests) == 2)
+            assert server.streams[1].requests[1].cancel_request.watch_id == 102
+        finally:
+            await watcher.close()
+
+    async def test_refused_token_is_renewed_and_the_create_retried(self):
+        renewals = []
+
+        async def renew():
+            renewals.append(1)
+            return True
+
+        server = AsyncFakeWatchServer(refuse=lambda index: "etcdserver: invalid auth token" if index == 0 else None)
+        watcher = self._watcher(server, renew_token=renew)
+        try:
+            assert isinstance(await watcher.add_callback("/foo", lambda r: None), int)
+            assert renewals == [1] and len(server.streams) == 2
+        finally:
+            await watcher.close()
+
+    async def test_failed_renewal_ends_the_create(self):
+        async def renew():
+            return False
+
+        server = AsyncFakeWatchServer(refuse=lambda index: "etcdserver: invalid auth token")
+        watcher = self._watcher(server, renew_token=renew)
+        try:
+            with pytest.raises(etcd3.exceptions.WatchCanceledError):
+                await watcher.add_callback("/foo", lambda r: None)
+        finally:
+            await watcher.close()
+
+    async def test_non_retryable_error_ends_the_watches(self):
+        server = AsyncFakeWatchServer()
+        watcher = self._watcher(server)
+        seen = []
+        try:
+            await watcher.add_callback("/foo", seen.append)
+            server.streams[0].fail(grpc.StatusCode.PERMISSION_DENIED)
+            await wait_for(lambda: seen)
+            assert seen[0].code() == grpc.StatusCode.PERMISSION_DENIED
+            assert len(server.streams) == 1
+        finally:
+            await watcher.close()
+
+    async def test_cancel_from_another_thread(self):
+        server = AsyncFakeWatchServer()
+        watcher = self._watcher(server)
+        try:
+            watch_id = await watcher.add_callback("/foo", lambda r: None)
+            await asyncio.get_running_loop().run_in_executor(None, watcher.cancel, watch_id)
+            await wait_for(lambda: len(server.streams[0].requests) == 2)
+            assert await watcher.is_idle()
+        finally:
+            await watcher.close()
