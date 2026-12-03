@@ -434,3 +434,23 @@ class TestAllEndpointsFailed:
         c.last_failed = 0  # time_retry has passed for c
 
         assert client.channel is c.channel
+
+
+class TestErrorDetails:
+    def test_grpc_details_are_kept(self):
+        client = etcd3.client(host="127.0.0.1", port=1)
+        error = TestTokenRenewal.RpcError(
+            grpc.StatusCode.UNAVAILABLE, "failed to connect: connection refused"
+        )
+        client._stubs["kvstub"] = mock.Mock()
+        client._stubs["kvstub"].Range.side_effect = error
+
+        with pytest.raises(etcd3.exceptions.ConnectionFailedError) as info:
+            client.get("/k")
+
+        assert (
+            str(info.value) == "etcd connection failed: failed to connect: "
+            "connection refused"
+        )
+        assert info.value.__cause__ is error
+

@@ -14,14 +14,18 @@ class InternalServerError(Etcd3Exception):
     pass
 
 
+def _with_detail(summary: str, detail: str) -> str:
+    return f"{summary}: {detail}" if detail else summary
+
+
 class ConnectionFailedError(Etcd3Exception):
     def __str__(self) -> str:
-        return "etcd connection failed"
+        return _with_detail("etcd connection failed", super().__str__())
 
 
 class ConnectionTimeoutError(Etcd3Exception):
     def __str__(self) -> str:
-        return "etcd connection timeout"
+        return _with_detail("etcd connection timeout", super().__str__())
 
 
 class PreconditionFailedError(Etcd3Exception):

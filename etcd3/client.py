@@ -569,7 +569,12 @@ class MultiEndpointEtcd3Client:
         exception = _EXCEPTIONS_BY_CODE.get(code)
         if exception is None:
             raise
-        raise exception()
+        # Keep what etcd or gRPC said ("connection refused", "etcdserver:
+        # request timed out", ...): the code alone rarely tells why.
+        details = exc.details() if callable(getattr(exc, "details", None)) else None
+        if details:
+            raise exception(details) from exc
+        raise exception() from exc
 
     def _build_get_range_request(
         self,
