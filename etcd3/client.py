@@ -381,20 +381,6 @@ class MultiEndpointEtcd3Client:
             metadata=self.metadata,
         )
 
-    def _call_stream(self, start: Callable[[], Iterable[_R]]) -> Iterator[_R]:
-        """Iterate a streaming RPC, restarting it once with a new token if the
-        token expired before the first response."""
-        yielded = False
-        try:
-            for response in start():
-                yielded = True
-                yield response
-            return
-        except grpc.RpcError as exc:
-            if yielded or not self._renew_expired_token(exc):
-                raise
-        yield from start()
-
     def _get_stub(self, name: str, stub_class: Callable[[grpc.Channel], _S]) -> _S:
         stub = self._stubs.get(name)
         if stub is None:
@@ -434,23 +420,15 @@ class MultiEndpointEtcd3Client:
         )
 
     def _watch_stream_args(self) -> watch.StreamArgs:
-        """What each watch stream, including a reconnect, is opened with; the
-        endpoint comes back to _on_watch_stream_error if the stream fails."""
-        endpoint = self._select_endpoint()
-        stub = etcdrpc.WatchStub(endpoint.channel)
-        return stub, self.call_credentials, self.metadata, endpoint
+        """What each watch stream, including a reconnect, is opened with."""
+        return etcdrpc.WatchStub(self.channel), self.call_credentials, self.metadata
 
-    def _on_watch_stream_error(self, err: Exception, source: Any) -> None:
-        """Fail over to another endpoint when a watch stream broke on one."""
+    def _on_watch_stream_error(self, err: Exception) -> None:
+        """Fail over to another endpoint when the watch stream broke on one."""
         if not self.failover or not isinstance(err, grpc.RpcError):
             return
-        if err.code() not in _FAILED_EP_CODES or not isinstance(source, Endpoint):
-            return
-        # The endpoint the stream was opened on, which other calls may have
-        # left for a healthy one since: only a failure of the endpoint in
-        # use moves the client to another.
-        source.fail()
-        if source is self.endpoint_in_use:
+        if err.code() in _FAILED_EP_CODES:
+            self.endpoint_in_use.fail()
             self._clear_old_stubs()
 
     def _renew_token_for_watcher(self) -> bool:
@@ -503,7 +481,10 @@ class MultiEndpointEtcd3Client:
         """The endpoint to use: the current one, unless it has failed and
         failover is on, then the first one that has not failed."""
         current = self.endpoint_in_use
-        if not self.failover or not current.is_failed():
+        if not current.is_failed():
+            current.use()
+            return current
+        if not self.failover:
             # Without failover a failed endpoint is still the one to use: its
             # gRPC channel reconnects by itself, so refusing it until
             # time_retry passes would only keep the client down for that long
@@ -512,6 +493,7 @@ class MultiEndpointEtcd3Client:
         for label, endpoint in self.endpoints.items():
             if not endpoint.is_failed():
                 self._current_endpoint_label = label
+                endpoint.use()
                 return endpoint
         # Every endpoint has failed recently. Refusing them all until
         # time_retry passes would keep the client down for that long after
@@ -1041,18 +1023,15 @@ class MultiEndpointEtcd3Client:
             response_queue.put(response)
 
         watch_id = self.add_watch_callback(key, callback, **kwargs)
-        # The watcher the watch is on: cancel() may run from a finalizer (see
-        # below), where taking the lock behind self.watcher could deadlock.
+        # The watcher the watch is on, taken now: the finalizer below must not
+        # take the lock behind self.watcher.
         watcher = self.watcher
         canceled = threading.Event()
-        cancel_sent = threading.Event()
 
         def cancel() -> None:
             canceled.set()
             response_queue.put(None)
-            if not cancel_sent.is_set():
-                cancel_sent.set()
-                watcher.cancel(watch_id)
+            watcher.cancel(watch_id)  # a second cancel is harmless
 
         def iterator() -> Iterator[WatchResponse]:
             try:
@@ -1071,9 +1050,10 @@ class MultiEndpointEtcd3Client:
         responses = iterator()
         # An iterator dropped without calling cancel() would leave the watch
         # open on etcd, its responses piling up in the queue: cancel it when
-        # the iterator is garbage collected. (cancel() only posts to the
-        # watcher's loop, so it is safe from any thread a collection runs on.)
-        weakref.finalize(responses, cancel).atexit = False
+        # the iterator is garbage collected. A collection can run on any
+        # thread, holding any lock (even one of the queues here), so the
+        # finalizer only calls Watcher.cancel(), which takes no lock.
+        weakref.finalize(responses, watcher.cancel, watch_id).atexit = False
         return responses, cancel
 
     def watch(
@@ -1356,7 +1336,7 @@ class MultiEndpointEtcd3Client:
     @_handle_generator_errors
     def refresh_lease(self, lease_id: int) -> Iterator[etcdrpc.LeaseKeepAliveResponse]:
         keep_alive_request = etcdrpc.LeaseKeepAliveRequest(ID=lease_id)
-        yield from self._call_stream(lambda: self._keep_alive_once(keep_alive_request))
+        yield from self._keep_alive_once(keep_alive_request)
 
     def _keep_alive_once(
         self, request: etcdrpc.LeaseKeepAliveRequest
@@ -1605,13 +1585,11 @@ class MultiEndpointEtcd3Client:
         :param file_obj: A file-like object to write the database contents in.
         """
         snapshot_request = etcdrpc.SnapshotRequest()
-        snapshot_response = self._call_stream(
-            lambda: self.maintenancestub.Snapshot(
-                snapshot_request,
-                self.timeout,
-                credentials=self.call_credentials,
-                metadata=self.metadata,
-            )
+        snapshot_response = self.maintenancestub.Snapshot(
+            snapshot_request,
+            self.timeout,
+            credentials=self.call_credentials,
+            metadata=self.metadata,
         )
 
         for response in snapshot_response:

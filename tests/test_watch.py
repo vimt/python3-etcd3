@@ -174,7 +174,7 @@ class TestWatch(TestBase):
 
         stub = mock.Mock()
         stub.Watch = slow_watch_mock
-        foo_etcd.watcher._stream_factory = lambda: (stub, None, None, None)  # noqa
+        foo_etcd.watcher._stream_factory = lambda: (stub, None, None)  # noqa
 
         with pytest.raises(etcd3.exceptions.WatchTimedOut):
             foo_etcd.watch("foo")
@@ -710,7 +710,7 @@ class TestWatchReconnect:
         return etcd3.watch.Watcher(
             server,
             timeout=5,
-            stream_factory=lambda: (server, None, None, None),
+            stream_factory=lambda: (server, None, None),
             **kwargs,
         )
 
@@ -868,7 +868,7 @@ class TestWatchLoopStateMachine:
     def _loop(self, **kwargs):
         server = FakeWatchServer()
         watcher = etcd3.watch.Watcher(
-            server, stream_factory=lambda: (server, None, None, None), **kwargs
+            server, stream_factory=lambda: (server, None, None), **kwargs
         )
         loop = etcd3.watch._WatchLoop(watcher)
         loop._read_stream = lambda generation, call: None  # no reader thread
@@ -1087,7 +1087,7 @@ class TestWatchResumeStress:
         watcher = etcd3.watch.Watcher(
             server,
             timeout=5,
-            stream_factory=lambda: (server, None, None, None),
+            stream_factory=lambda: (server, None, None),
             max_backoff=0.05,
         )
         from_start, from_now = Recorder(), Recorder()
@@ -1129,7 +1129,7 @@ class TestWatchCallbacks:
         # kragniz/python-etcd3#187: this used to deadlock.
         server = FakeWatchServer()
         watcher = etcd3.watch.Watcher(
-            server, timeout=5, stream_factory=lambda: (server, None, None, None)
+            server, timeout=5, stream_factory=lambda: (server, None, None)
         )
         added = []
 
@@ -1159,7 +1159,7 @@ class TestWatchCallbacks:
         watcher = etcd3.watch.Watcher(
             server,
             timeout=5,
-            stream_factory=lambda: (server, None, None, None),
+            stream_factory=lambda: (server, None, None),
             renew_token=lambda: renewed.append(1) or True,
         )
         first = Recorder()
@@ -1185,7 +1185,7 @@ class TestWatchCallbacks:
         watcher = etcd3.watch.Watcher(
             server,
             timeout=5,
-            stream_factory=lambda: (server, None, None, None),
+            stream_factory=lambda: (server, None, None),
             renew_token=lambda: True,
         )
         try:
@@ -1235,7 +1235,7 @@ class TestWatcherCloseRace:
     def test_add_racing_close_does_not_wait_forever(self):
         server = FakeWatchServer()
         watcher = etcd3.watch.Watcher(
-            server, timeout=None, stream_factory=lambda: (server, None, None, None)
+            server, timeout=None, stream_factory=lambda: (server, None, None)
         )
         real_post = etcd3.watch._WatchLoop.post
         closer = []
@@ -1272,7 +1272,7 @@ class TestWatcherCloseRace:
     def test_is_idle_racing_close_does_not_wait_forever(self):
         server = FakeWatchServer()
         watcher = etcd3.watch.Watcher(
-            server, timeout=5, stream_factory=lambda: (server, None, None, None)
+            server, timeout=5, stream_factory=lambda: (server, None, None)
         )
         watcher.add_callback("/foo", lambda _: None)
         real_post = etcd3.watch._WatchLoop.post
@@ -1300,7 +1300,7 @@ class TestWatcherCloseRace:
 class TestWatchCallbackEdges:
     def _watcher(self, server):
         return etcd3.watch.Watcher(
-            server, timeout=5, stream_factory=lambda: (server, None, None, None)
+            server, timeout=5, stream_factory=lambda: (server, None, None)
         )
 
     def test_responses_queued_before_a_cancel_are_dropped(self):
@@ -1356,3 +1356,102 @@ class TestWatchCallbackEdges:
             assert watcher.is_idle()
         finally:
             watcher.close()
+
+
+class TestOneCreateInFlight:
+    """A created response is matched to its create by order only, so the
+    next create waits for the answer to the one before (grpc-proxy may
+    answer out of order)."""
+
+    def test_the_next_create_waits_for_the_answer(self):
+        sm = TestWatchLoopStateMachine()
+        loop = sm._loop()
+        first, _ = sm._add(loop)
+        second, _ = sm._add(loop)
+        assert [rq.create_request.key for rq in sm._sent(loop)] == [b"/foo"]
+
+        sm._created(loop, 1)
+
+        assert len(sm._sent(loop)) == 1
+        sm._created(loop, 2)
+        assert loop._watches.keys() == {first.id, second.id}
+        assert first.server_id == 1 and second.server_id == 2
+
+    def test_resumes_go_one_at_a_time(self):
+        sm = TestWatchLoopStateMachine()
+        loop = sm._loop()
+        for server_id in (1, 2, 3):
+            sm._add(loop)
+            sm._created(loop, server_id)
+        sm._sent(loop)
+
+        loop._on_restart()
+
+        assert len(sm._sent(loop)) == 1
+        for server_id in (11, 12):
+            sm._created(loop, server_id)
+            assert len(sm._sent(loop)) == 1
+        sm._created(loop, 13)
+        assert sm._sent(loop) == []
+        assert sorted(w.server_id for w in loop._watches.values()) == [11, 12, 13]
+
+
+class TestWatchCancelFromCallback:
+    def test_no_response_after_a_callback_cancels_its_watch(self):
+        for _ in range(20):
+            server = FakeWatchServer()
+            watcher = etcd3.watch.Watcher(
+                server,
+                timeout=5,
+                stream_factory=lambda server=server: (server, None, None),
+            )
+            seen = []
+            ids = []
+
+            def callback(response, seen=seen, ids=ids, watcher=watcher):
+                seen.append(response)
+                watcher.cancel(ids[0])
+
+            try:
+                ids.append(watcher.add_callback("/foo", callback, start_revision=1))
+                server.event(0, 101, b"a", revision=2)
+                server.event(0, 101, b"b", revision=3)
+                deadline = time.monotonic() + 5
+                while not seen:
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+                assert watcher.is_idle()
+                time.sleep(0.05)
+                assert [r.events[0].value for r in seen] == [b"a"]
+            finally:
+                watcher.close()
+
+
+class TestDroppedIteratorFinalizer:
+    def test_collected_while_the_watcher_lock_is_held(self):
+        server = FakeWatchServer()
+        client = etcd3.client(host="127.0.0.1", port=1)
+        client.watcher = etcd3.watch.Watcher(
+            server, timeout=5, stream_factory=lambda: (server, None, None)
+        )
+        holder = {}
+        holder["events"], _ = client.watch_response("/foo", start_revision=1)
+        done = threading.Event()
+
+        def collect_under_the_lock():
+            # A collection can run on a thread holding the watcher's lock.
+            with client.watcher._life:
+                holder.clear()  # the finalizer runs here
+                gc.collect()
+            done.set()
+
+        thread = threading.Thread(target=collect_under_the_lock, daemon=True)
+        thread.start()
+        try:
+            assert done.wait(5), "the finalizer deadlocked on the watcher lock"
+            deadline = time.monotonic() + 5
+            while not client.watcher.is_idle():
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+        finally:
+            client.watcher.close()

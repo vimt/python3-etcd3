@@ -293,20 +293,6 @@ class TestTokenRenewal:
             client.put("/k", "v")
         client._authenticate.assert_not_called()
 
-    def test_generator_is_retried_before_its_first_item(self):
-        client = self._client()
-        client._stubs["leasestub"] = mock.Mock()
-        keepalive = etcdrpc.LeaseKeepAliveResponse(ID=1, TTL=10)
-        call = mock.MagicMock()
-        call.__iter__.return_value = iter([keepalive])
-        client._stubs["leasestub"].LeaseKeepAlive.side_effect = [
-            self.RpcError(*self.EXPIRED),
-            call,
-        ]
-
-        assert list(client.refresh_lease(1)) == [keepalive]
-        client._authenticate.assert_called_once_with()
-
 
 class TestTokenRenewalSafety:
     """Review findings: a retry must resend the same request, JWT auth
@@ -508,39 +494,32 @@ class TestLeaseKeepAlive:
         assert call.closed.wait(1)
 
 
-class TestWatchStreamEndpoint:
+class TestEndpointSelection:
     def _client(self):
         endpoints = [etcd3.Endpoint("127.0.0.1", port, secure=False) for port in (1, 2)]
-        return etcd3.MultiEndpointEtcd3Client(endpoints=endpoints, failover=True)
+        client = etcd3.MultiEndpointEtcd3Client(endpoints=endpoints, failover=True)
+        client._current_endpoint_label = list(client.endpoints)[0]
+        return client
 
-    def _unavailable(self):
-        return TestTokenRenewal.RpcError(grpc.StatusCode.UNAVAILABLE, "")
-
-    def test_stream_args_carry_the_endpoint(self):
-        client = self._client()
-        *_, source = client._watch_stream_args()
-        assert source is client.endpoint_in_use
-
-    def test_a_stream_on_a_left_endpoint_spares_the_one_in_use(self):
-        client = self._client()
-        a, b = client.endpoints.values()
-        client._current_endpoint_label = list(client.endpoints)[1]
-        client._stubs["kvstub"] = kvstub = object()
-
-        client._on_watch_stream_error(self._unavailable(), a)
-
-        assert a.is_failed() and not b.is_failed()
-        assert client.endpoint_in_use is b
-        assert client._stubs["kvstub"] is kvstub
-
-    def test_a_stream_on_the_endpoint_in_use_fails_over(self):
+    def test_a_watch_stream_error_fails_over(self):
         client = self._client()
         a, b = client.endpoints.values()
 
-        client._on_watch_stream_error(self._unavailable(), a)
+        client._on_watch_stream_error(
+            TestTokenRenewal.RpcError(grpc.StatusCode.UNAVAILABLE, "")
+        )
 
         assert a.is_failed()
         assert client._select_endpoint() is b
+
+    def test_a_healthy_endpoint_is_marked_in_use(self):
+        client = self._client()
+        a, b = client.endpoints.values()
+        a.fail()
+        a.last_failed -= a.time_retry + 1  # its time_retry has passed
+
+        assert client._select_endpoint() is a
+        assert a.in_use and a.last_failed == 0
 
     def test_switching_endpoints_keeps_the_watcher(self):
         client = self._client()
