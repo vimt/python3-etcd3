@@ -36,6 +36,9 @@ class WatchOptions(TypedDict, total=False):
     progress_notify: bool
     filters: Optional[Iterable["etcdrpc.WatchCreateRequest.FilterType"]]
     prev_kv: bool
+    #: Wait at most this many seconds for etcd to create the watch (bounded by
+    #: the client timeout too), raising WatchTimedOut after it.
+    create_timeout: Optional[float]
 
 
 _log = logging.getLogger(__name__)
@@ -82,20 +85,39 @@ _RETRYABLE_CODES = frozenset(
     }
 )
 
-#: Errors etcd returns for an auth token it no longer accepts.
+#: Errors etcd returns for an auth token it no longer accepts, with their gRPC
+#: codes: a simple token unused for --auth-token-ttl, or a JWT past its expiry,
+#: is invalid; a JWT issued before an auth change (a role edit, say) carries an
+#: old auth revision.
 _EXPIRED_TOKEN_ERRORS = (
-    "etcdserver: invalid auth token",
-    "etcdserver: revision of auth store is old",
+    (grpc.StatusCode.UNAUTHENTICATED, "etcdserver: invalid auth token"),
+    (grpc.StatusCode.INVALID_ARGUMENT, "etcdserver: revision of auth store is old"),
 )
 
 _INITIAL_BACKOFF = 0.1
 
 
 def is_expired_token_error(message: str) -> bool:
-    """Whether an etcd error message says the auth token is no longer valid."""
-    # A watch cancel reason wraps the error ("rpc error: code = Unauthenticated
+    """Whether a watch cancel reason says the auth token is no longer valid."""
+    # A cancel reason wraps the error ("rpc error: code = Unauthenticated
     # desc = etcdserver: invalid auth token"), so match on the etcd error text.
-    return any(error in message for error in _EXPIRED_TOKEN_ERRORS)
+    return any(text in message for _, text in _EXPIRED_TOKEN_ERRORS)
+
+
+def is_expired_token_rpc_error(err: BaseException) -> bool:
+    """Whether a gRPC error says the auth token is no longer valid.
+
+    Matched on the code and message together: other INVALID_ARGUMENT errors
+    must not trigger re-authentication.
+    """
+    if not isinstance(err, grpc.RpcError):
+        return False
+    code = err.code() if callable(getattr(err, "code", None)) else None
+    details = err.details() if callable(getattr(err, "details", None)) else None
+    return any(
+        code == expected_code and details == text
+        for expected_code, text in _EXPIRED_TOKEN_ERRORS
+    )
 
 
 #: Returns the stub, call credentials and metadata to open a watch stream with.
@@ -189,7 +211,17 @@ class Watcher:
         progress_notify: bool = False,
         filters: Optional[Iterable["etcdrpc.WatchCreateRequest.FilterType"]] = None,
         prev_kv: bool = False,
+        create_timeout: Optional[float] = None,
     ) -> int:
+        """Create a watch and return its id.
+
+        :param create_timeout: wait at most this many seconds for etcd to
+            create the watch, on top of the watcher's own timeout
+        :raises WatchTimedOut: if the watch is not created in time
+        """
+        wait = self.timeout
+        if create_timeout is not None:
+            wait = create_timeout if wait is None else min(wait, create_timeout)
         rq = self._create_watch_request(
             key,
             range_end=range_end,
@@ -207,7 +239,7 @@ class Watcher:
             watch = _Watch(next(self._ids), rq.create_request, callback)
         loop.post("add", watch, future)
 
-        if not future.wait(self.timeout):
+        if not future.wait(wait):
             # etcd may still create it: the loop then cancels it.
             loop.post("abandon", watch)
             raise exceptions.WatchTimedOut()
@@ -615,10 +647,9 @@ class _WatchLoop(threading.Thread):
             return True
         if not isinstance(err, grpc.RpcError):
             return False
+        if is_expired_token_rpc_error(err):
+            return self._renew_token()
         code = err.code() if callable(getattr(err, "code", None)) else None
-        if code == grpc.StatusCode.UNAUTHENTICATED:
-            details = err.details() if callable(getattr(err, "details", None)) else ""
-            return is_expired_token_error(details or "") and self._renew_token()
         return code in _RETRYABLE_CODES
 
     def _renew_token(self) -> bool:

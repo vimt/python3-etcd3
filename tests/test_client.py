@@ -3,6 +3,7 @@ Tests for client configuration and functionality.
 """
 
 import tempfile
+import threading
 import time
 from unittest import mock
 
@@ -300,3 +301,86 @@ class TestTokenRenewal:
 
         assert list(client.refresh_lease(1)) == [keepalive]
         client._authenticate.assert_called_once_with()
+
+
+class TestTokenRenewalSafety:
+    """Review findings: a retry must resend the same request, JWT auth
+    revision errors renew the token, and the watcher is created once."""
+
+    RpcError = TestTokenRenewal.RpcError
+    EXPIRED = TestTokenRenewal.EXPIRED
+
+    def _client(self):
+        client = etcd3.client(host="127.0.0.1", port=1)
+        client._user, client._password = "root", "pw"
+        client._authenticate = mock.Mock()
+        client._stubs["kvstub"] = mock.Mock()
+        return client
+
+    def test_retried_transaction_keeps_its_compares(self):
+        client = self._client()
+        txn = client._stubs["kvstub"].Txn
+        txn.side_effect = [
+            self.RpcError(*self.EXPIRED),
+            etcdrpc.TxnResponse(succeeded=False),
+        ]
+        # A generator is consumed by building the request once.
+        compares = (c for c in [client.transactions.value("/k") == "expected"])
+
+        succeeded, _ = client.transaction(
+            compare=compares, success=[client.transactions.put("/k", "v")], failure=[]
+        )
+
+        assert succeeded is False
+        first, second = (call.args[0] for call in txn.call_args_list)
+        assert second is first
+        assert len(second.compare) == 1
+
+    def test_old_auth_revision_renews_the_token(self):
+        client = self._client()
+        response = etcdrpc.PutResponse()
+        client._stubs["kvstub"].Put.side_effect = [
+            self.RpcError(
+                grpc.StatusCode.INVALID_ARGUMENT,
+                "etcdserver: revision of auth store is old",
+            ),
+            response,
+        ]
+
+        assert client.put("/k", "v") is response
+        client._authenticate.assert_called_once_with()
+
+    def test_other_invalid_argument_errors_are_not_retried(self):
+        client = self._client()
+        client._stubs["kvstub"].Put.side_effect = self.RpcError(
+            grpc.StatusCode.INVALID_ARGUMENT, "etcdserver: key is not provided"
+        )
+
+        with pytest.raises(grpc.RpcError):
+            client.put("/k", "v")
+        client._authenticate.assert_not_called()
+        assert client._stubs["kvstub"].Put.call_count == 1
+
+    def test_concurrent_first_watches_share_one_watcher(self):
+        client = etcd3.client(host="127.0.0.1", port=1)
+        created = []
+
+        def slow_get_watcher():
+            time.sleep(0.05)
+            watcher = mock.Mock()
+            created.append(watcher)
+            return watcher
+
+        client.get_watcher = slow_get_watcher
+        seen = []
+        threads = [
+            threading.Thread(target=lambda: seen.append(client.watcher))
+            for _ in range(8)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert len(created) == 1
+        assert all(watcher is created[0] for watcher in seen)

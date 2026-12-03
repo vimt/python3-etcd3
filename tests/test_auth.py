@@ -83,6 +83,21 @@ class TestAuth:
             assert next(events).value == b"v"
             cancel()
 
+    def test_retried_transaction_keeps_its_compares(self, auth_enabled):
+        with new_client(user=USER, password=PASSWORD) as client:
+            client.put("/doot/auth-txn", "original")
+            client.metadata = (("token", "expired"),)
+            compares = (
+                c for c in [client.transactions.value("/doot/auth-txn") == "other"]
+            )
+            succeeded, _ = client.transaction(
+                compare=compares,
+                success=[client.transactions.put("/doot/auth-txn", "overwritten")],
+                failure=[],
+            )
+            assert succeeded is False
+            assert client.get("/doot/auth-txn")[0] == b"original"
+
     def test_wrong_password(self, auth_enabled):
         with pytest.raises(grpc.RpcError) as excinfo:
             new_client(user=USER, password="wrong")

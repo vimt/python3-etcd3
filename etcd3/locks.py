@@ -78,22 +78,18 @@ class Lock:
         :returns: True if the lock has been acquired, False otherwise.
 
         """
-        remaining_timeout: Optional[float]
-        if timeout is not None:
-            deadline = time.time() + timeout
+        # One monotonic deadline bounds every step: the attempts, creating the
+        # watch and waiting on it.
+        deadline = None if timeout is None else time.monotonic() + timeout
 
         while True:
             if self._try_acquire():
                 return True
 
-            if timeout is not None:
-                remaining_timeout = max(deadline - time.time(), 0)
-                if remaining_timeout == 0:
-                    return False
-            else:
-                remaining_timeout = None
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
 
-            self._wait_delete_event(remaining_timeout)
+            self._wait_delete_event(deadline)
 
     def _try_acquire(self) -> bool:
         self.lease = self.etcd_client.lease(self.ttl)
@@ -114,11 +110,16 @@ class Lock:
         self.lease = None
         return False
 
-    def _wait_delete_event(self, timeout: Optional[float]) -> None:
+    def _wait_delete_event(self, deadline: Optional[float]) -> None:
+        """Wait for the key to be deleted, until `deadline` (monotonic)."""
+
+        def remaining() -> Optional[float]:
+            return None if deadline is None else max(deadline - time.monotonic(), 0.0)
+
         start_revision = max(self.revision + 1, self._compacted_revision)
         try:
             event_iter, cancel = self.etcd_client.watch(
-                self.key, start_revision=start_revision
+                self.key, start_revision=start_revision, create_timeout=remaining()
             )
         except exceptions.WatchTimedOut:
             return
@@ -130,12 +131,11 @@ class Lock:
             self._compacted_revision = err.compacted_revision
             return
 
-        timer: Optional[threading.Timer]
-        if timeout is not None:
-            timer = threading.Timer(timeout, cancel)
+        timer: Optional[threading.Timer] = None
+        left = remaining()
+        if left is not None:
+            timer = threading.Timer(left, cancel)
             timer.start()
-        else:
-            timer = None
 
         try:
             for event in event_iter:
