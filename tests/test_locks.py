@@ -152,6 +152,22 @@ class TestLockCompaction:
 
         etcd_client.watch.assert_called_once_with("/locks/compacted", start_revision=8)
 
+    def test_next_watch_starts_from_the_compaction_point(self):
+        etcd_client = mock.Mock()
+        etcd_client.watch.side_effect = [
+            etcd3.exceptions.RevisionCompactedError(99),
+            (iter([etcd3.events.DeleteEvent(mock.Mock())]), mock.Mock()),
+        ]
+        lock = self._lock(etcd_client)
+
+        lock._wait_delete_event(timeout=None)
+        lock._wait_delete_event(timeout=None)
+
+        assert etcd_client.watch.call_args_list == [
+            mock.call("/locks/compacted", start_revision=8),
+            mock.call("/locks/compacted", start_revision=99),
+        ]
+
     def test_compacted_watch_is_not_raised_to_the_caller(self):
         def event_iter():
             raise etcd3.exceptions.RevisionCompactedError(99)
@@ -175,6 +191,43 @@ class TestLockCompaction:
             lock._wait_delete_event(timeout=30)
 
         cancel.assert_called_once_with()
+        assert lock._compacted_revision == 99
         assert len(timers) == 1
         timers[0].join(timeout=5)
         assert not timers[0].is_alive()
+
+
+class TestLockCompactionIntegration(TestBase):
+    def _compact_past(self, etcd, lock):
+        for i in range(5):
+            etcd.put("/compaction-filler", str(i))
+        _, meta = etcd.get("/compaction-filler")
+        assert meta.mod_revision > lock.revision + 1
+        etcd.compact(meta.mod_revision)
+        return meta.mod_revision
+
+    def test_acquire_waits_on_a_holder_older_than_the_compaction(self, etcd):
+        holder = etcd.lock("compacted-holder", ttl=30)
+        assert holder.acquire() is True
+        self._compact_past(etcd, holder)
+
+        waiter = etcd.lock("compacted-holder", ttl=30)
+        watch = mock.Mock(side_effect=etcd.watch)
+        result = {}
+
+        def acquire():
+            with mock.patch.object(etcd, "watch", watch):
+                result["acquired"] = waiter.acquire(timeout=10)
+
+        thread = threading.Thread(target=acquire, daemon=True)
+        thread.start()
+        time.sleep(1)
+        assert holder.release() is True
+        thread.join(timeout=10)
+
+        assert not thread.is_alive()
+        assert result["acquired"] is True
+        # One watch refused for compaction, then one that sees the release:
+        # no retry loop against the compacted revision.
+        assert watch.call_count == 2
+        waiter.release()
