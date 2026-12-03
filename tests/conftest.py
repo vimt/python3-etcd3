@@ -49,6 +49,17 @@ def new_client(**kwargs):
     return etcd3.client(**kwargs)
 
 
+async def new_async_client(**kwargs):
+    """Like new_client(), for the asyncio client."""
+    endpoint = os.environ.get("PYTHON_ETCD_HTTP_URL")
+    kwargs.setdefault("timeout", 5)
+    if endpoint:
+        url = urlparse(endpoint)
+        kwargs.setdefault("host", url.hostname)
+        kwargs.setdefault("port", url.port)
+    return await etcd3.async_client(**kwargs)
+
+
 @retry(wait=wait_fixed(2), stop=stop_after_attempt(3))
 def delete_keys_definitely():
     """Wipe all keys and alarms using a separate, fresh client.

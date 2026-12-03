@@ -30,7 +30,7 @@ classifiers = [
 keywords = ["etcd", "etcd3", "distributed", "key-value", "database"]
 requires-python = ">=3.8"
 dependencies = [
-    "grpcio>=1.27.0",
+    "grpcio>=1.32.0",
     "protobuf>=5.29",
 ]
 
@@ -46,6 +46,7 @@ dev = [
     "pytest>=6.0",
     "pytest-cov",
     "pytest-timeout",
+    "pytest-asyncio",
     "hypothesis",
     "tenacity",
     "mypy",
@@ -110,6 +111,8 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 markers = [
     "integration: needs a running etcd (PYTHON_ETCD_HTTP_URL); run via `make test-cluster`",
 ]

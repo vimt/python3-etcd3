@@ -7,7 +7,7 @@ import pytest
 
 import etcd3
 from etcd3 import etcdrpc
-from tests.conftest import new_client
+from tests.conftest import new_async_client, new_client
 
 pytestmark = pytest.mark.integration
 
@@ -106,6 +106,23 @@ class TestAuth:
     def test_unauthenticated_request_rejected(self, auth_enabled):
         with new_client() as client, pytest.raises(grpc.RpcError):
             client.get("/doot/auth")
+
+    async def test_async_client_with_auth(self, auth_enabled):
+        client = await new_async_client(user=USER, password=PASSWORD)
+        try:
+            await client.put("/doot/auth-async", "v")
+            assert (await client.get("/doot/auth-async"))[0] == b"v"
+            # A token etcd does not know, as after --auth-token-ttl expires.
+            client.metadata = (("token", "expired"),)
+            assert await client.delete("/doot/auth-async") is True
+            assert client.metadata[0][1] != "expired"
+        finally:
+            await client.close()
+
+    async def test_async_client_wrong_password(self, auth_enabled):
+        with pytest.raises(grpc.RpcError) as excinfo:
+            await new_async_client(user=USER, password="wrong")
+        assert excinfo.value.code() == grpc.StatusCode.INVALID_ARGUMENT
 
     def test_user_or_pwd_alone_raises(self):
         with pytest.raises(Exception, match="both user and password"):

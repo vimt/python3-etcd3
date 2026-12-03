@@ -5,6 +5,7 @@ import os
 import threading
 import time
 from typing import (
+    TYPE_CHECKING,
     Any,
     Dict,
     Iterable,
@@ -19,10 +20,14 @@ from typing import (
 )
 
 import grpc
+import grpc.aio
 
 from . import etcdrpc, exceptions, transactions, utils
 from .etcdrpc import kv_pb2
 from .members import Member
+
+if TYPE_CHECKING:
+    from .members import AsyncMember
 from .utils import BytesOrStr, LeaseLike
 
 #: Sort order of range requests.
@@ -158,7 +163,7 @@ class Status:
         self,
         version: str,
         db_size: int,
-        leader: Optional[Member],
+        leader: Optional[Union[Member, "AsyncMember"]],
         raft_index: int,
         raft_term: int,
     ) -> None:
@@ -214,6 +219,7 @@ class Endpoint:
         # Created on first use, so a client only creates the channels it uses.
         self._channel: Optional[grpc.Channel] = None
         self._channel_lock = threading.Lock()
+        self._aio_channel: Optional[grpc.aio.Channel] = None
 
     @property
     def channel(self) -> grpc.Channel:
@@ -231,6 +237,31 @@ class Endpoint:
             channel = self._channel
         if channel is not None:
             channel.close()
+
+    @property
+    def aio_channel(self) -> grpc.aio.Channel:
+        """The endpoint's grpc.aio channel, for the asyncio client.
+
+        Created on first use, in the running event loop: it belongs to that
+        loop, so it can only be used there.
+        """
+        if self._aio_channel is None:
+            if self.secure:
+                assert self.credentials is not None
+                self._aio_channel = grpc.aio.secure_channel(
+                    self.netloc, self.credentials, options=self._opts
+                )
+            else:
+                self._aio_channel = grpc.aio.insecure_channel(
+                    self.netloc, options=self._opts
+                )
+        return self._aio_channel
+
+    async def aclose(self) -> None:
+        """Close the endpoint's grpc.aio channel, if it was created."""
+        channel, self._aio_channel = self._aio_channel, None
+        if channel is not None:
+            await channel.close()
 
     def fail(self) -> None:
         """Transition the endpoint to a failed state."""

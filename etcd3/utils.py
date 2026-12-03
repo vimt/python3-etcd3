@@ -2,13 +2,14 @@ from typing import TYPE_CHECKING, Iterable, Iterator, Union
 
 if TYPE_CHECKING:
     from .events import Event
-    from .leases import Lease
+    from .leases import AsyncLease, Lease
     from .watch import WatchResponse
 
 #: Keys and values may be given as ``str`` (encoded as UTF-8) or ``bytes``.
 BytesOrStr = Union[str, bytes]
-#: A lease may be given as a :class:`.Lease` or as its integer ID.
-LeaseLike = Union["Lease", int, None]
+#: A lease may be given as a :class:`.Lease`, an :class:`.AsyncLease` or as its
+#: integer ID.
+LeaseLike = Union["Lease", "AsyncLease", int, None]
 
 
 def prefix_range_end(prefix: bytes) -> bytes:
