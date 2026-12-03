@@ -6,6 +6,10 @@ class WatchTimedOut(Etcd3Exception):
     pass
 
 
+class LockTimedOut(Etcd3Exception):
+    """A lock used as a context manager was not acquired within its timeout."""
+
+
 class InternalServerError(Etcd3Exception):
     pass
 

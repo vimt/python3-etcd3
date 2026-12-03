@@ -1307,7 +1307,9 @@ class MultiEndpointEtcd3Client:
         )
 
     @_handle_errors
-    def lock(self, name: str, ttl: int = 60) -> locks.Lock:
+    def lock(
+        self, name: str, ttl: int = 60, timeout: Optional[float] = 10
+    ) -> locks.Lock:
         """
         Create a new lock.
 
@@ -1317,10 +1319,14 @@ class MultiEndpointEtcd3Client:
                     lock will be released after this time elapses, unless
                     refreshed
         :type ttl: int
+        :param timeout: how long ``with lock:`` waits to acquire the lock, in
+                        seconds; ``None`` waits forever. Raises
+                        :class:`.LockTimedOut` if not acquired in time
+        :type timeout: float or None
         :returns: new lock
         :rtype: :class:`.Lock`
         """
-        return locks.Lock(name, ttl=ttl, etcd_client=self)
+        return locks.Lock(name, ttl=ttl, etcd_client=self, timeout=timeout)
 
     @_handle_errors
     def add_member(self, urls: List[str]) -> Member:

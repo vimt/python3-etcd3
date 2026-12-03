@@ -71,6 +71,29 @@ class TestLocks(TestBase):
             assert lock.is_acquired() is True
         assert lock.is_acquired() is False
 
+    def test_contended_context_manager_raises_instead_of_entering(self, etcd):
+        holder = etcd.lock("lock-ctx", ttl=30)
+        assert holder.acquire() is True
+
+        entered = False
+        start = time.time()
+        with pytest.raises(etcd3.exceptions.LockTimedOut):
+            with etcd.lock("lock-ctx", ttl=30, timeout=1):
+                entered = True
+        assert not entered
+        assert 1 <= time.time() - start < 5
+        # The holder still owns the lock: the failed entry did not release it.
+        assert holder.is_acquired() is True
+        holder.release()
+
+    def test_context_manager_waits_for_release_without_timeout(self, etcd):
+        holder = etcd.lock("lock-ctx-none", ttl=30)
+        assert holder.acquire() is True
+        threading.Timer(1, holder.release).start()
+
+        with etcd.lock("lock-ctx-none", ttl=30, timeout=None) as lock:
+            assert lock.is_acquired() is True
+
     def test_lock_contended(self, etcd):
         lock1 = etcd.lock("lock-7", ttl=2)
         lock1.acquire()
@@ -132,6 +155,18 @@ class TestLocks(TestBase):
         lock = etcd.lock("lock-not-acquired")
         with pytest.raises(ValueError, match="No lease"):
             lock.refresh()
+
+
+class TestLockContextManager:
+    def test_failed_acquire_raises_and_skips_release(self):
+        lock = etcd3.Lock("ctx", ttl=10, etcd_client=mock.Mock(), timeout=3)
+        with mock.patch.object(lock, "acquire", return_value=False) as acquire:
+            with mock.patch.object(lock, "release") as release:
+                with pytest.raises(etcd3.exceptions.LockTimedOut, match="'ctx'"):
+                    with lock:
+                        pytest.fail("entered the block without the lock")
+        acquire.assert_called_once_with(timeout=3)
+        release.assert_not_called()
 
 
 class TestLockCompaction:

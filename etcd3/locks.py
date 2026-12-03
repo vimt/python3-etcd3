@@ -22,8 +22,9 @@ class Lock:
 
         etcd = etcd3.client()
 
-        # create a lock that expires after 20 seconds
-        with etcd.lock('toot', ttl=20) as lock:
+        # create a lock that expires after 20 seconds, waiting up to 5
+        # seconds for it (LockTimedOut is raised if it is not acquired)
+        with etcd.lock('toot', ttl=20, timeout=5) as lock:
             # do something that requires the lock
             print(lock.is_acquired())
 
@@ -35,6 +36,11 @@ class Lock:
     :param ttl: length of time for the lock to live for in seconds. The lock
                 will be released after this time elapses, unless refreshed
     :type ttl: int
+    :param timeout: how long the context manager waits to acquire the lock, in
+                    seconds; `None` waits forever. If the lock is not
+                    acquired in time, entering the `with` block raises
+                    :class:`.LockTimedOut`. Has no effect on :meth:`acquire`.
+    :type timeout: float or None
     """
 
     lock_prefix = "/locks/"
@@ -45,9 +51,11 @@ class Lock:
         name: str,
         ttl: int = 60,
         etcd_client: Optional["MultiEndpointEtcd3Client"] = None,
+        timeout: Optional[float] = 10,
     ) -> None:
         self.name = name
         self.ttl = ttl
+        self.timeout = timeout
         if etcd_client is not None:
             self.etcd_client = etcd_client
 
@@ -171,7 +179,11 @@ class Lock:
         return uuid == self.uuid
 
     def __enter__(self) -> "Lock":
-        self.acquire()
+        # Never run the block without holding the lock.
+        if not self.acquire(timeout=self.timeout):
+            raise exceptions.LockTimedOut(
+                f"lock {self.name!r} not acquired within {self.timeout}s"
+            )
         return self
 
     def __exit__(
