@@ -7,7 +7,7 @@ from .leases import AsyncLease, Lease
 from .locks import AsyncLock, Lock
 from .members import AsyncMember, Member
 
-__version__ = "0.15.0"
+__version__ = "0.16.0"
 
 __all__ = [
     "AsyncEtcd3Client",
