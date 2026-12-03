@@ -110,6 +110,10 @@ class TestClient(TestBase):
             with pytest.raises(etcd3.exceptions.ConnectionFailedError):
                 etcd.get("foo")
             assert etcd.endpoint_in_use.is_failed()
+        # Without failover the endpoint stays in use: the next call goes
+        # through instead of being refused until time_retry passes.
+        etcd.put("/doot/after-failure", "bar")
+        assert etcd.get("/doot/after-failure")[0] == b"bar"
 
     def test_connection_timeout_exception_on_connection_timeout(self, etcd):
         exception = self.MockedException(grpc.StatusCode.DEADLINE_EXCEEDED)

@@ -476,11 +476,16 @@ class MultiEndpointEtcd3Client:
 
         Raises an exception if no node is available
         """
+        if not self.failover:
+            # With nothing to fail over to, a failed endpoint is still the one
+            # to use: its gRPC channel reconnects by itself, so refusing it
+            # until time_retry passes would only keep the client down for that
+            # long after etcd is back.
+            return self.endpoint_in_use.channel
         try:
             return self.endpoint_in_use.use()
         except ValueError:
-            if not self.failover:
-                raise
+            pass
         # We're failing over. We get the first non-failed channel
         # we encounter, and use it by calling this function again,
         # recursively

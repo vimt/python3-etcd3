@@ -59,8 +59,9 @@ def delete_keys_definitely():
     with new_client() as client:
         client.delete_prefix("/")
         # Also delete any keys without prefix
-        for key, _ in client.get_all():
-            client.delete(key)
+        # get_all() yields (value, metadata): delete by the metadata's key.
+        for _, metadata in client.get_all():
+            client.delete(metadata.key)
         for alarm in client.list_alarms():
             client.disarm_alarm(alarm.member_id)
 
