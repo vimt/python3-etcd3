@@ -38,6 +38,13 @@ async def collect(async_iterable):
 
 @pytest.mark.integration
 class TestAsyncKV:
+    async def test_close_leaves_no_channel_open(self, aetcd):
+        await aetcd.get("/doot/x")
+        await aetcd.close()
+        for endpoint in aetcd.endpoints.values():
+            assert endpoint._channel is None  # no sync channel was created
+            assert endpoint._aio_channel is None
+
     async def test_put_get(self, aetcd):
         await aetcd.put("/doot/a", "v")
         value, meta = await aetcd.get("/doot/a")
@@ -132,13 +139,6 @@ class TestAsyncMaintenance:
 
 
 class TestAsyncErrors:
-    async def test_close_leaves_no_channel_open(self, aetcd):
-        await aetcd.get("/doot/x")
-        await aetcd.close()
-        for endpoint in aetcd.endpoints.values():
-            assert endpoint._channel is None  # no sync channel was created
-            assert endpoint._aio_channel is None
-
     async def test_connection_failure(self):
         client = etcd3.AsyncEtcd3Client(port=1, timeout=2)
         try:
@@ -321,7 +321,7 @@ class TestAsyncWatch:
         asyncio.get_running_loop().set_debug(True)  # flags non-thread-safe loop calls
         responses, cancel = await aetcd.watch_response("/doot/threadcancel")
         threading.Timer(0.1, cancel).start()
-        got = await asyncio.wait_for(_collect(responses), 5)
+        got = await asyncio.wait_for(collect(responses), 5)
         assert got == []
         for _ in range(100):
             if await aetcd.watcher.is_idle():
@@ -364,10 +364,6 @@ class TestAsyncWatch:
                 break
             await asyncio.sleep(0.02)
         assert await aetcd.watcher.is_idle()
-
-
-async def _collect(iterator):
-    return [item async for item in iterator]
 
 
 @pytest.mark.integration
