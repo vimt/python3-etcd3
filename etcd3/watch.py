@@ -236,6 +236,15 @@ class Watcher:
                     self._new_watch_cond.notify_all()
                     return
 
+                if rs.canceled:
+                    # etcd refused the create (an invalid range, permission
+                    # denied, an expired auth token): the watch never existed.
+                    self._new_watch.err = exceptions.WatchCanceledError(
+                        rs.cancel_reason
+                    )
+                    self._new_watch_cond.notify_all()
+                    return
+
                 self._callbacks[rs.watch_id] = self._new_watch.callback
                 self._new_watch.id = rs.watch_id
                 self._new_watch_cond.notify_all()
@@ -257,6 +266,13 @@ class Watcher:
             self.cancel(rs.watch_id)
             return
 
+        # The server ended a live watch on its own (a watch this client
+        # cancelled has no callback left by now).
+        if rs.canceled:
+            _safe_callback(callback, exceptions.WatchCanceledError(rs.cancel_reason))
+            self.cancel(rs.watch_id)
+            return
+
         # Call the callback even when there are no events in the watch
         # response so as not to ignore progress notify responses.
         if rs.events or not (rs.created or rs.canceled):
@@ -269,6 +285,11 @@ class Watcher:
         cancel_watch.watch_id = watch_id
         rq = etcdrpc.WatchRequest(cancel_request=cancel_watch)
         self._request_queue.put(rq)
+
+    def is_idle(self) -> bool:
+        """Whether no watch is registered on this watcher."""
+        with self._lock:
+            return not self._callbacks and self._new_watch is None
 
     def close(self) -> None:
         with self._lock:

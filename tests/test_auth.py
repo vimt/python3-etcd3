@@ -67,6 +67,22 @@ class TestAuth:
             assert isinstance(client.hash(), int)
             assert client.status().version
 
+    def test_expired_token_is_renewed(self, auth_enabled):
+        with new_client(user=USER, password=PASSWORD) as client:
+            # A token etcd does not know, as after --auth-token-ttl expires.
+            client.metadata = (("token", "expired"),)
+            client.put("/doot/auth-renew", "v")
+            assert client.metadata[0][1] != "expired"
+            assert client.get("/doot/auth-renew")[0] == b"v"
+
+    def test_expired_token_is_renewed_for_a_new_watch_stream(self, auth_enabled):
+        with new_client(user=USER, password=PASSWORD) as client:
+            client.metadata = (("token", "expired"),)
+            events, cancel = client.watch("/doot/auth-renew-watch")
+            client.put("/doot/auth-renew-watch", "v")
+            assert next(events).value == b"v"
+            cancel()
+
     def test_wrong_password(self, auth_enabled):
         with pytest.raises(grpc.RpcError) as excinfo:
             new_client(user=USER, password="wrong")

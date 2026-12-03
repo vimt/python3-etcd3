@@ -221,3 +221,107 @@ class TestEtcdTokenCallCredentials:
         e(None, callback)
         metadata = (("token", "foo"),)
         callback.assert_called_once_with(metadata, None)
+
+
+class TestTokenRenewal:
+    """An expired auth token is replaced and the failed call retried once."""
+
+    class RpcError(grpc.RpcError):
+        def __init__(self, code, details=""):
+            self._code = code
+            self._details = details
+
+        def code(self):
+            return self._code
+
+        def details(self):
+            return self._details
+
+    EXPIRED = (grpc.StatusCode.UNAUTHENTICATED, "etcdserver: invalid auth token")
+
+    def _client(self, user="root", password="pw"):
+        client = etcd3.client(host="127.0.0.1", port=1)
+        client._user, client._password = user, password
+        client._authenticate = mock.Mock()
+        client._stubs["kvstub"] = mock.Mock()
+        return client
+
+    def test_unary_call_is_retried_with_a_new_token(self):
+        client = self._client()
+        response = etcdrpc.PutResponse()
+        client._stubs["kvstub"].Put.side_effect = [
+            self.RpcError(*self.EXPIRED),
+            response,
+        ]
+
+        assert client.put("/k", "v") is response
+        client._authenticate.assert_called_once_with()
+        assert client._stubs["kvstub"].Put.call_count == 2
+
+    def test_only_one_retry(self):
+        client = self._client()
+        client._stubs["kvstub"].Put.side_effect = self.RpcError(*self.EXPIRED)
+
+        with pytest.raises(grpc.RpcError):
+            client.put("/k", "v")
+        client._authenticate.assert_called_once_with()
+        assert client._stubs["kvstub"].Put.call_count == 2
+
+    def test_other_unauthenticated_errors_are_not_retried(self):
+        client = self._client()
+        client._stubs["kvstub"].Put.side_effect = self.RpcError(
+            grpc.StatusCode.UNAUTHENTICATED, "etcdserver: user name is empty"
+        )
+
+        with pytest.raises(grpc.RpcError):
+            client.put("/k", "v")
+        client._authenticate.assert_not_called()
+
+    def test_no_retry_without_credentials(self):
+        client = self._client(user=None, password=None)
+        client._stubs["kvstub"].Put.side_effect = self.RpcError(*self.EXPIRED)
+
+        with pytest.raises(grpc.RpcError):
+            client.put("/k", "v")
+        client._authenticate.assert_not_called()
+
+    def test_generator_is_retried_before_its_first_item(self):
+        client = self._client()
+        client._stubs["leasestub"] = mock.Mock()
+        keepalive = etcdrpc.LeaseKeepAliveResponse(ID=1, TTL=10)
+        client._stubs["leasestub"].LeaseKeepAlive.side_effect = [
+            self.RpcError(*self.EXPIRED),
+            iter([keepalive]),
+        ]
+
+        assert list(client.refresh_lease(1)) == [keepalive]
+        client._authenticate.assert_called_once_with()
+
+    def test_watch_refused_for_the_token_restarts_an_idle_watcher(self):
+        client = self._client()
+        old_watcher = mock.Mock()
+        old_watcher.is_idle.return_value = True
+        old_watcher.add_callback.side_effect = etcd3.exceptions.WatchCanceledError(
+            "rpc error: code = Unauthenticated desc = etcdserver: invalid auth token"
+        )
+        new_watcher = mock.Mock()
+        new_watcher.add_callback.return_value = 7
+        client.watcher = old_watcher
+        client.get_watcher = mock.Mock(return_value=new_watcher)
+
+        assert client.add_watch_callback("/k", lambda r: None) == 7
+        client._authenticate.assert_called_once_with()
+        old_watcher.close.assert_called_once_with()
+
+    def test_watch_refused_for_the_token_keeps_a_busy_watcher(self):
+        client = self._client()
+        watcher = mock.Mock()
+        watcher.is_idle.return_value = False
+        watcher.add_callback.side_effect = etcd3.exceptions.WatchCanceledError(
+            "etcdserver: invalid auth token"
+        )
+        client.watcher = watcher
+
+        with pytest.raises(etcd3.exceptions.WatchCanceledError):
+            client.add_watch_callback("/k", lambda r: None)
+        watcher.close.assert_not_called()

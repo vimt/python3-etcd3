@@ -96,6 +96,19 @@ _EXCEPTIONS_BY_CODE = {
     grpc.StatusCode.FAILED_PRECONDITION: exceptions.PreconditionFailedError,
 }
 
+#: Errors etcd returns for a token it no longer accepts; a new token fixes them.
+_EXPIRED_TOKEN_ERRORS = (
+    "etcdserver: invalid auth token",
+    "etcdserver: revision of auth store is old",
+)
+
+
+def _is_expired_token_error(message: str) -> bool:
+    # A watch cancel reason wraps the error ("rpc error: code = Unauthenticated
+    # desc = etcdserver: invalid auth token"), so match on the etcd error text.
+    return any(error in message for error in _EXPIRED_TOKEN_ERRORS)
+
+
 _FAILED_EP_CODES = [
     grpc.StatusCode.UNAVAILABLE,
     grpc.StatusCode.DEADLINE_EXCEEDED,
@@ -241,6 +254,12 @@ def _handle_errors(payload: _F) -> _F:
         try:
             return payload(self, *args, **kwargs)
         except grpc.RpcError as exc:
+            if not self._renew_expired_token(exc):
+                self._manage_grpc_errors(exc)
+        # The auth token had expired: retry once with a fresh one.
+        try:
+            return payload(self, *args, **kwargs)
+        except grpc.RpcError as exc:
             self._manage_grpc_errors(exc)
 
     return cast(_F, handler)
@@ -251,6 +270,16 @@ def _handle_generator_errors(payload: _F) -> _F:
 
     @functools.wraps(payload)
     def handler(self: "MultiEndpointEtcd3Client", *args: Any, **kwargs: Any) -> Any:
+        yielded = False
+        try:
+            for item in payload(self, *args, **kwargs):
+                yielded = True
+                yield item
+            return
+        except grpc.RpcError as exc:
+            # Only retry while nothing has been handed to the caller yet.
+            if yielded or not self._renew_expired_token(exc):
+                self._manage_grpc_errors(exc)
         try:
             yield from payload(self, *args, **kwargs)
         except grpc.RpcError as exc:
@@ -305,21 +334,10 @@ class MultiEndpointEtcd3Client:
         self.call_credentials: Optional[grpc.CallCredentials] = None
         cred_params = [c is not None for c in (user, password)]
 
+        self._user = user
+        self._password = password
         if all(cred_params):
-            auth_request = etcdrpc.AuthenticateRequest(
-                name=cast(str, user), password=cast(str, password)
-            )
-
-            resp = self.authstub.Authenticate(auth_request, self.timeout)
-            # Every request sends the token as plain metadata. gRPC refuses to
-            # attach call credentials to insecure channels (UNAUTHENTICATED:
-            # "Established channel does not have a sufficient security level"),
-            # so they are only used when every endpoint is secure.
-            self.metadata = (("token", resp.token),)
-            if all(ep.secure for ep in self.endpoints.values()):
-                self.call_credentials = grpc.metadata_call_credentials(
-                    EtcdTokenCallCredentials(resp.token)
-                )
+            self._authenticate()
 
         elif any(cred_params):
             raise Exception(
@@ -328,6 +346,43 @@ class MultiEndpointEtcd3Client:
             )
 
         self.transactions = Transactions()
+
+    def _authenticate(self) -> None:
+        """Get a new auth token for the configured user."""
+        auth_request = etcdrpc.AuthenticateRequest(
+            name=cast(str, self._user), password=cast(str, self._password)
+        )
+        resp = self.authstub.Authenticate(auth_request, self.timeout)
+        # Every request sends the token as plain metadata. gRPC refuses to
+        # attach call credentials to insecure channels (UNAUTHENTICATED:
+        # "Established channel does not have a sufficient security level"),
+        # so they are only used when every endpoint is secure.
+        self.metadata = (("token", resp.token),)
+        if all(ep.secure for ep in self.endpoints.values()):
+            self.call_credentials = grpc.metadata_call_credentials(
+                EtcdTokenCallCredentials(resp.token)
+            )
+
+    def _renew_expired_token(self, exc: grpc.RpcError) -> bool:
+        """Re-authenticate if `exc` says the auth token is no longer valid.
+
+        etcd drops a simple token after --auth-token-ttl without use, and a
+        JWT token at its expiry. Returns whether a new token was obtained, so
+        the failed call can be retried.
+        """
+        if self._user is None or self._password is None:
+            return False
+        code = exc.code() if callable(getattr(exc, "code", None)) else None
+        details = exc.details() if callable(getattr(exc, "details", None)) else None
+        if code != grpc.StatusCode.UNAUTHENTICATED:
+            return False
+        if not _is_expired_token_error(details or ""):
+            return False
+        try:
+            self._authenticate()
+        except grpc.RpcError as auth_exc:
+            self._manage_grpc_errors(auth_exc)
+        return True
 
     def _get_stub(self, name: str, stub_class: Callable[[grpc.Channel], _S]) -> _S:
         stub = self._stubs.get(name)
@@ -920,6 +975,36 @@ class MultiEndpointEtcd3Client:
             return self.watcher.add_callback(key, callback, **kwargs)
         except queue.Empty:
             raise exceptions.WatchTimedOut() from None
+        except exceptions.WatchCanceledError as err:
+            if not self._restart_watcher_for_expired_token(err):
+                raise
+        return self.watcher.add_callback(key, callback, **kwargs)
+
+    def _restart_watcher_for_expired_token(
+        self, err: exceptions.WatchCanceledError
+    ) -> bool:
+        """Get a new token and watch stream after a create refused for the token.
+
+        A watch stream keeps the token it was opened with, so a new token only
+        helps on a new stream. Restarting the stream would end the watches
+        already on it, so this is only done when there are none; otherwise the
+        refusal is raised. Returns whether the create can be retried.
+        """
+        if self._user is None or self._password is None:
+            return False
+        if not _is_expired_token_error(err.reason):
+            return False
+        watcher = self._stubs.get("watcher")
+        if watcher is not None and not watcher.is_idle():
+            return False
+        try:
+            self._authenticate()
+        except grpc.RpcError as auth_exc:
+            self._manage_grpc_errors(auth_exc)
+        if watcher is not None:
+            watcher.close()
+            del self._stubs["watcher"]
+        return True
 
     @_handle_errors
     def add_watch_prefix_callback(

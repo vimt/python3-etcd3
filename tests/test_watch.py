@@ -390,6 +390,11 @@ class TestWatch(TestBase):
             )
         assert exc_info.value.compacted_revision == compact_revision
 
+    def test_refused_watch_create_raises(self, etcd):
+        # etcd refuses a range whose end sorts before its start.
+        with pytest.raises(etcd3.exceptions.WatchCanceledError):
+            etcd.add_watch_callback("/b", lambda response: None, range_end="/a")
+
     def test_watch_once_timeout(self, etcd):
         with pytest.raises(etcd3.exceptions.WatchTimedOut):
             etcd.watch_once("/doot/never", timeout=0.5)
@@ -498,3 +503,65 @@ class TestWatchOnceErrors:
         client = self._client(None)
         with pytest.raises(etcd3.exceptions.Etcd3Exception, match="watch ended"):
             client.watch_once("/foo", timeout=1)
+
+
+class TestWatchCanceled:
+    """etcd refusing a watch create, or ending a live watch, is reported."""
+
+    def _watcher(self, responses_after_create):
+        def watch(request_iter, **kwargs):
+            def responses():
+                next(request_iter)
+                yield from responses_after_create
+                for _ in request_iter:
+                    pass
+
+            return responses()
+
+        watchstub = mock.Mock()
+        watchstub.Watch.side_effect = watch
+        return etcd3.watch.Watcher(watchstub, timeout=5)
+
+    def test_refused_create_raises(self):
+        watcher = self._watcher(
+            [
+                etcdrpc.WatchResponse(
+                    created=True,
+                    canceled=True,
+                    watch_id=-1,
+                    cancel_reason="etcdserver: invalid auth token",
+                )
+            ]
+        )
+        try:
+            with pytest.raises(etcd3.exceptions.WatchCanceledError) as exc_info:
+                watcher.add_callback("/foo", lambda response: None)
+            assert exc_info.value.reason == "etcdserver: invalid auth token"
+            assert watcher.is_idle()
+        finally:
+            watcher.close()
+
+    def test_server_side_cancel_is_passed_to_the_callback(self):
+        seen = []
+        done = threading.Event()
+
+        def callback(response):
+            seen.append(response)
+            done.set()
+
+        watcher = self._watcher(
+            [
+                etcdrpc.WatchResponse(created=True, watch_id=3),
+                etcdrpc.WatchResponse(
+                    watch_id=3, canceled=True, cancel_reason="permission denied"
+                ),
+            ]
+        )
+        try:
+            assert watcher.add_callback("/foo", callback) == 3
+            assert done.wait(5)
+            assert isinstance(seen[0], etcd3.exceptions.WatchCanceledError)
+            assert seen[0].reason == "permission denied"
+            assert watcher.is_idle()
+        finally:
+            watcher.close()

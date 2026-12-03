@@ -34,5 +34,13 @@ class RevisionCompactedError(Etcd3Exception):
         super().__init__()
 
 
+class WatchCanceledError(Etcd3Exception):
+    """etcd refused or ended a watch; `reason` is the server's cancel reason."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
+
+
 class NoServerAvailableError(Etcd3Exception):
     pass
