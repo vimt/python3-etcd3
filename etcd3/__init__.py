@@ -1,11 +1,6 @@
 from . import etcdrpc
-from .client import (
-    Endpoint,
-    Etcd3Client,
-    MultiEndpointEtcd3Client,
-    Transactions,
-    client,
-)
+from ._common import Endpoint, Transactions
+from .client import Etcd3Client, MultiEndpointEtcd3Client, client
 from .exceptions import Etcd3Exception
 from .leases import Lease
 from .locks import Lock

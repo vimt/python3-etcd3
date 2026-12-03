@@ -7,6 +7,7 @@ import os
 import queue
 import threading
 import time
+import types
 from unittest import mock
 
 import grpc
@@ -862,44 +863,70 @@ class TestWatchReconnect:
         assert not loop.is_alive()
 
 
-class TestWatchLoopStateMachine:
-    """Drive the loop's handlers directly: no threads, fully deterministic."""
+class FakeStreamHandle:
+    def __init__(self):
+        self.requests = []
+        self.closed = False
 
-    def _loop(self, **kwargs):
-        server = FakeWatchServer()
-        watcher = etcd3.watch.Watcher(
-            server, stream_factory=lambda: (server, None, None), **kwargs
-        )
-        loop = etcd3.watch._WatchLoop(watcher)
-        loop._read_stream = lambda generation, call: None  # no reader thread
-        loop.dispatched = []
-        loop._dispatcher = mock.Mock()
-        loop._dispatcher.dispatch.side_effect = lambda cb, arg: loop.dispatched.append(
-            arg
-        )
-        return loop
+    def send(self, request):
+        self.requests.append(request)
 
-    def _sent(self, loop):
-        requests = []
-        while not loop._stream.requests.empty():
-            rq = loop._stream.requests.get_nowait()
-            if rq is not None:
-                requests.append(rq)
+    def close(self):
+        self.closed = True
+
+
+class FakeDriver:
+    """Records what a _WatchState asks of its driver."""
+
+    def __init__(self):
+        self.streams = []
+        self.dispatched = []
+        self.renewals = 0
+
+    def open_stream(self, generation):
+        self.streams.append(FakeStreamHandle())
+        return self.streams[-1]
+
+    def dispatch(self, watch, arg):
+        self.dispatched.append(arg)
+
+    def renew_token(self):
+        self.renewals += 1
+
+    def stream_error(self, err):
+        pass
+
+
+class TestWatchStateMachine:
+    """Drive the state machine directly: no threads, fully deterministic."""
+
+    def _state(self, renew_token=None):
+        settings = types.SimpleNamespace(
+            reconnect=True,
+            max_backoff=5.0,
+            _cancelled_ids=set(),
+            _renew_token=renew_token,
+        )
+        driver = FakeDriver()
+        return etcd3.watch._WatchState(driver, settings), driver
+
+    def _sent(self, driver):
+        requests, driver.streams[-1].requests = driver.streams[-1].requests, []
         return requests
 
-    def _add(self, loop, start_revision=0):
+    def _add(self, state, start_revision=0):
         watch = etcd3.watch._Watch(
-            len(loop._watches) + 100,
+            len(state._watches) + 100,
             etcdrpc.WatchCreateRequest(key=b"/foo", start_revision=start_revision),
             lambda arg: None,
         )
         future = etcd3.watch._Future()
-        loop._on_add(watch, future)
+        state.on_add(watch, future)
         return watch, future
 
-    def _created(self, loop, server_id, revision=9):
-        loop._on_response(
-            loop._stream.generation,
+    def _created(self, state, server_id, revision=9):
+        state.on_response(
+            state._stream.generation,
             etcdrpc.WatchResponse(
                 created=True,
                 watch_id=server_id,
@@ -907,102 +934,152 @@ class TestWatchLoopStateMachine:
             ),
         )
 
+    def _end(self, state, err):
+        state.on_end(state._stream.generation, err)
+
     EXPIRED = (grpc.StatusCode.UNAUTHENTICATED, "etcdserver: invalid auth token")
 
     def test_restart_during_the_backoff_drops_the_pending_reconnect(self):
-        loop = self._loop()
-        self._add(loop)
-        self._created(loop, 1)
-        loop._on_end(loop._stream.generation, FakeRpcError(grpc.StatusCode.UNAVAILABLE))
-        assert loop._stream is None and loop._reconnect_at is not None
+        state, driver = self._state()
+        self._add(state)
+        self._created(state, 1)
+        self._end(state, FakeRpcError(grpc.StatusCode.UNAVAILABLE))
+        assert state._stream is None and state.reconnect_at is not None
 
-        loop._on_restart()
+        state.on_restart()
 
         # The timer would otherwise open a second stream over this one.
-        assert loop._stream is not None and loop._reconnect_at is None
+        assert state._stream is not None and state.reconnect_at is None
 
-    def test_a_given_up_renewal_does_not_stop_a_later_one(self):
-        renew = mock.Mock(return_value=True)
-        loop = self._loop(renew_token=renew)
-        self._add(loop)
-        self._created(loop, 1)
+    def test_expired_token_is_renewed_then_the_watches_resumed(self):
+        state, driver = self._state(renew_token=object())
+        self._add(state)
+        self._created(state, 1)
+
+        self._end(state, FakeRpcError(*self.EXPIRED))
+        assert driver.renewals == 1 and state._stream is None
+        # A watch added meanwhile waits for the new token.
+        self._add(state)
+        assert len(driver.streams) == 1
+
+        state.on_renewed(True)
+        assert len(driver.streams) == 2
+        assert self._sent(driver)[0].create_request.start_revision == 9
+
+    def test_a_failed_renewal_ends_the_watches(self):
+        state, driver = self._state(renew_token=object())
+        self._add(state)
+        self._created(state, 1)
+        watch, future = self._add(state)
         expired = FakeRpcError(*self.EXPIRED)
 
-        loop._on_end(loop._stream.generation, expired)
-        assert renew.call_count == 1 and loop._reconnect_at is not None
-        loop._open_stream()  # the reconnect timer
+        self._end(state, expired)
+        state.on_renewed(False)
+
+        assert driver.dispatched == [expired]
+        assert future.wait(0) and future.err is expired
+        assert state._watches == {} and len(driver.streams) == 1
+
+    def test_a_given_up_renewal_does_not_stop_a_later_one(self):
+        state, driver = self._state(renew_token=object())
+        self._add(state)
+        self._created(state, 1)
+        expired = FakeRpcError(*self.EXPIRED)
+
+        self._end(state, expired)
+        state.on_renewed(True)
         # The new token is refused too: give up rather than loop.
-        loop._on_end(loop._stream.generation, expired)
-        assert loop._watches == {} and loop.dispatched == [expired]
+        self._end(state, expired)
+        assert driver.renewals == 1
+        assert state._watches == {} and driver.dispatched == [expired]
 
         # A later, independent watch still gets its token renewed.
-        self._add(loop)
-        loop._on_end(loop._stream.generation, expired)
-        assert renew.call_count == 2
+        self._add(state)
+        self._end(state, expired)
+        assert driver.renewals == 2
+
+    def test_refused_create_is_sent_again_with_a_new_token(self):
+        state, driver = self._state(renew_token=object())
+        watch, future = self._add(state)
+        state.on_response(
+            state._stream.generation,
+            etcdrpc.WatchResponse(
+                created=True,
+                canceled=True,
+                watch_id=-1,
+                cancel_reason="etcdserver: invalid auth token",
+            ),
+        )
+        assert driver.renewals == 1 and not future.wait(0)
+
+        state.on_renewed(True)
+        assert self._sent(driver)[0].create_request.key == b"/foo"
+        self._created(state, 2)
+        assert future.wait(0) and future.value == watch.id
 
     def test_events_of_a_replaced_stream_are_ignored(self):
-        loop = self._loop()
-        watch, future = self._add(loop)
-        self._created(loop, 1)
-        old = loop._stream.generation
+        state, driver = self._state()
+        watch, future = self._add(state)
+        self._created(state, 1)
+        old = state._stream.generation
 
-        loop._on_restart()
+        state.on_restart()
         kv = kv_pb2.KeyValue(key=b"/foo", value=b"late", mod_revision=20)
-        loop._on_response(
+        state.on_response(
             old, etcdrpc.WatchResponse(watch_id=1, events=[kv_pb2.Event(kv=kv)])
         )
-        loop._on_end(old, FakeRpcError(grpc.StatusCode.UNAVAILABLE))
+        state.on_end(old, FakeRpcError(grpc.StatusCode.UNAVAILABLE))
 
-        assert loop.dispatched == []
-        assert loop._stream is not None and loop._stream.generation == old + 1
-        assert loop._reconnect_at is None
+        assert driver.dispatched == []
+        assert state._stream is not None and state._stream.generation == old + 1
+        assert state.reconnect_at is None
         # The watch is re-created on the new stream from where it stood (its
         # creation revision: the late event of the old stream was dropped).
-        assert self._sent(loop)[0].create_request.start_revision == 9
+        assert self._sent(driver)[0].create_request.start_revision == 9
 
     def test_create_answered_after_the_caller_gave_up_is_cancelled(self):
-        loop = self._loop()
-        watch, future = self._add(loop)
-        self._sent(loop)
-        loop._on_abandon(watch)
-        self._created(loop, 5)
+        state, driver = self._state()
+        watch, future = self._add(state)
+        self._sent(driver)
+        state.on_abandon(watch)
+        self._created(state, 5)
 
-        assert [rq.cancel_request.watch_id for rq in self._sent(loop)] == [5]
-        assert watch.id not in loop._watches
+        assert [rq.cancel_request.watch_id for rq in self._sent(driver)] == [5]
+        assert watch.id not in state._watches
 
     def test_cancel_while_reconnecting_does_not_resume_the_watch(self):
-        loop = self._loop()
-        watch, future = self._add(loop)
-        self._created(loop, 1)
-        loop._on_end(loop._stream.generation, FakeRpcError(grpc.StatusCode.UNAVAILABLE))
-        assert loop._stream is None and loop._reconnect_at is not None
+        state, driver = self._state()
+        watch, future = self._add(state)
+        self._created(state, 1)
+        self._end(state, FakeRpcError(grpc.StatusCode.UNAVAILABLE))
+        assert state._stream is None and state.reconnect_at is not None
 
-        loop._on_cancel(watch.id)
-        loop._open_stream()
+        state.on_cancel(watch.id)
+        state.on_timer()
 
-        assert self._sent(loop) == []
+        assert self._sent(driver) == []
 
     def test_cancel_before_the_resume_is_answered(self):
-        loop = self._loop()
-        watch, future = self._add(loop)
-        self._created(loop, 1)
-        loop._on_restart()
-        self._sent(loop)
-        loop._on_cancel(watch.id)
-        self._created(loop, 2)
+        state, driver = self._state()
+        watch, future = self._add(state)
+        self._created(state, 1)
+        state.on_restart()
+        self._sent(driver)
+        state.on_cancel(watch.id)
+        self._created(state, 2)
 
-        assert [rq.cancel_request.watch_id for rq in self._sent(loop)] == [2]
-        assert loop._watches == {}
+        assert [rq.cancel_request.watch_id for rq in self._sent(driver)] == [2]
+        assert state._watches == {}
 
     def test_unanswered_create_waits_for_the_next_stream(self):
-        loop = self._loop()
-        watch, future = self._add(loop)
-        loop._on_end(loop._stream.generation, FakeRpcError(grpc.StatusCode.UNAVAILABLE))
+        state, driver = self._state()
+        watch, future = self._add(state)
+        self._end(state, FakeRpcError(grpc.StatusCode.UNAVAILABLE))
         assert not future.wait(0)
 
-        loop._open_stream()
-        assert self._sent(loop)[0].create_request.key == b"/foo"
-        self._created(loop, 3)
+        state.on_timer()
+        assert self._sent(driver)[0].create_request.key == b"/foo"
+        self._created(state, 3)
         assert future.wait(0) and future.value == watch.id
 
 
@@ -1364,36 +1441,36 @@ class TestOneCreateInFlight:
     answer out of order)."""
 
     def test_the_next_create_waits_for_the_answer(self):
-        sm = TestWatchLoopStateMachine()
-        loop = sm._loop()
-        first, _ = sm._add(loop)
-        second, _ = sm._add(loop)
-        assert [rq.create_request.key for rq in sm._sent(loop)] == [b"/foo"]
+        sm = TestWatchStateMachine()
+        state, driver = sm._state()
+        first, _ = sm._add(state)
+        second, _ = sm._add(state)
+        assert [rq.create_request.key for rq in sm._sent(driver)] == [b"/foo"]
 
-        sm._created(loop, 1)
+        sm._created(state, 1)
 
-        assert len(sm._sent(loop)) == 1
-        sm._created(loop, 2)
-        assert loop._watches.keys() == {first.id, second.id}
+        assert len(sm._sent(driver)) == 1
+        sm._created(state, 2)
+        assert state._watches.keys() == {first.id, second.id}
         assert first.server_id == 1 and second.server_id == 2
 
     def test_resumes_go_one_at_a_time(self):
-        sm = TestWatchLoopStateMachine()
-        loop = sm._loop()
+        sm = TestWatchStateMachine()
+        state, driver = sm._state()
         for server_id in (1, 2, 3):
-            sm._add(loop)
-            sm._created(loop, server_id)
-        sm._sent(loop)
+            sm._add(state)
+            sm._created(state, server_id)
+        sm._sent(driver)
 
-        loop._on_restart()
+        state.on_restart()
 
-        assert len(sm._sent(loop)) == 1
+        assert len(sm._sent(driver)) == 1
         for server_id in (11, 12):
-            sm._created(loop, server_id)
-            assert len(sm._sent(loop)) == 1
-        sm._created(loop, 13)
-        assert sm._sent(loop) == []
-        assert sorted(w.server_id for w in loop._watches.values()) == [11, 12, 13]
+            sm._created(state, server_id)
+            assert len(sm._sent(driver)) == 1
+        sm._created(state, 13)
+        assert sm._sent(driver) == []
+        assert sorted(w.server_id for w in state._watches.values()) == [11, 12, 13]
 
 
 class TestWatchCancelFromCallback:

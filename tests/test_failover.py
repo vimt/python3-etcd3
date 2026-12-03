@@ -85,7 +85,7 @@ class TestFailoverClient:
         failing_channel = grpc.intercept_channel(
             original_endpoint.channel, Interceptor()
         )
-        with mock.patch.object(original_endpoint, "channel", failing_channel):
+        with mock.patch.object(original_endpoint, "_channel", failing_channel):
             iterator, cancel = etcd.watch("foo")
             # The watcher marks the endpoint failed and resumes the watch on
             # another endpoint, without the caller seeing an error.

@@ -1,7 +1,8 @@
 from typing import TYPE_CHECKING, Iterator, List, Optional
 
 if TYPE_CHECKING:
-    from .client import Alarm, MultiEndpointEtcd3Client
+    from ._common import Alarm
+    from .client import MultiEndpointEtcd3Client
 
 
 class Member:

@@ -67,9 +67,9 @@ class TestTransactions(TestBase):
 
     def test_ops_to_requests(self, etcd):
         with pytest.raises(Exception, match="Unknown request class"):
-            etcd._ops_to_requests(["not_transaction_type"])
+            etcd3._common.ops_to_requests(["not_transaction_type"])
         with pytest.raises(TypeError):
-            etcd._ops_to_requests(0)
+            etcd3._common.ops_to_requests(0)
 
     @pytest.mark.skipif(etcd_version < "v3.3", reason="requires etcd v3.3 or higher")
     def test_nested_transactions(self, etcd):

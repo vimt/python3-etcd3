@@ -37,10 +37,10 @@ class TestClient(TestBase):
         }
 
         for input, expected in sort_target.items():
-            range_request = etcd._build_get_range_request(key, sort_target=input)
+            range_request = etcd3._common.build_range_request(key, sort_target=input)
             assert range_request.sort_target == expected
         with pytest.raises(ValueError):
-            etcd._build_get_range_request(key, sort_target="feelsbadman")
+            etcd3._common.build_range_request(key, sort_target="feelsbadman")
 
     def test_sort_order(self, etcd):
         key = b"key"
@@ -51,10 +51,10 @@ class TestClient(TestBase):
         }
 
         for input, expected in sort_target.items():
-            range_request = etcd._build_get_range_request(key, sort_order=input)
+            range_request = etcd3._common.build_range_request(key, sort_order=input)
             assert range_request.sort_order == expected
         with pytest.raises(ValueError):
-            etcd._build_get_range_request(key, sort_order="feelsbadman")
+            etcd3._common.build_range_request(key, sort_order="feelsbadman")
 
     def test_secure_channel_ca_cert_and_key_raise_exception(self):
         with pytest.raises(ValueError):
@@ -184,9 +184,9 @@ class TestClient(TestBase):
 
     def test_alarm_request_validation(self, etcd):
         with pytest.raises(ValueError, match="Unknown alarm action"):
-            etcd._build_alarm_request("explode", 0, "none")
+            etcd3._common.build_alarm_request("explode", 0, "none")
         with pytest.raises(ValueError, match="Unknown alarm type"):
-            etcd._build_alarm_request("get", 0, "on fire")
+            etcd3._common.build_alarm_request("get", 0, "on fire")
 
 
 class TestEndpoint:

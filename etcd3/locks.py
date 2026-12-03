@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, List, Optional, Tuple, Type, cast
 from . import etcdrpc, events, exceptions
 
 if TYPE_CHECKING:
-    from .client import KVMetadata, MultiEndpointEtcd3Client
+    from ._common import KVMetadata
+    from .client import MultiEndpointEtcd3Client
     from .leases import Lease
 
 
