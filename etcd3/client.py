@@ -4,6 +4,7 @@ import queue
 import random
 import threading
 import time
+import weakref
 from typing import (
     IO,
     TYPE_CHECKING,
@@ -1040,12 +1041,18 @@ class MultiEndpointEtcd3Client:
             response_queue.put(response)
 
         watch_id = self.add_watch_callback(key, callback, **kwargs)
+        # The watcher the watch is on: cancel() may run from a finalizer (see
+        # below), where taking the lock behind self.watcher could deadlock.
+        watcher = self.watcher
         canceled = threading.Event()
+        cancel_sent = threading.Event()
 
         def cancel() -> None:
             canceled.set()
             response_queue.put(None)
-            self.cancel_watch(watch_id)
+            if not cancel_sent.is_set():
+                cancel_sent.set()
+                watcher.cancel(watch_id)
 
         def iterator() -> Iterator[WatchResponse]:
             try:
@@ -1061,7 +1068,13 @@ class MultiEndpointEtcd3Client:
             except grpc.RpcError as exc:
                 self._manage_grpc_errors(exc)
 
-        return iterator(), cancel
+        responses = iterator()
+        # An iterator dropped without calling cancel() would leave the watch
+        # open on etcd, its responses piling up in the queue: cancel it when
+        # the iterator is garbage collected. (cancel() only posts to the
+        # watcher's loop, so it is safe from any thread a collection runs on.)
+        weakref.finalize(responses, cancel).atexit = False
+        return responses, cancel
 
     def watch(
         self, key: BytesOrStr, **kwargs: "Unpack[WatchOptions]"

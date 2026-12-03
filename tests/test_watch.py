@@ -2,6 +2,7 @@
 Tests for watch functionality.
 """
 
+import gc
 import os
 import queue
 import threading
@@ -1155,3 +1156,38 @@ class TestWatchCallbacks:
             assert len(server.streams) == 2
         finally:
             watcher.close()
+
+
+class TestDroppedWatchIterator(TestBase):
+    """An iterator dropped without cancel() must not leave its watch open."""
+
+    def _wait_idle(self, etcd):
+        gc.collect()
+        deadline = time.monotonic() + 5
+        while not etcd.watcher.is_idle():
+            assert time.monotonic() < deadline, "the dropped watch is still open"
+            time.sleep(0.05)
+
+    def test_dropped_unstarted_iterator_cancels_its_watch(self, etcd):
+        events, cancel = etcd.watch("/doot/dropped")
+        assert not etcd.watcher.is_idle()
+        del events, cancel
+        self._wait_idle(etcd)
+
+    def test_dropped_iterator_cancels_its_watch(self, etcd):
+        def watch_once():
+            events, _ = etcd.watch("/doot/dropped")
+            etcd.put("/doot/dropped", "v")
+            assert next(events).value == b"v"
+
+        for _ in range(3):
+            watch_once()
+        self._wait_idle(etcd)
+
+    def test_cancelled_then_dropped_iterator(self, etcd):
+        events, cancel = etcd.watch("/doot/dropped")
+        cancel()
+        assert list(events) == []
+        del events
+        cancel()  # a second cancel is harmless
+        self._wait_idle(etcd)
