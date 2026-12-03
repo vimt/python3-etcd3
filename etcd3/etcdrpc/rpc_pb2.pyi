@@ -183,12 +183,7 @@ class DeleteRangeRequest(_message.Message):
     key: bytes
     range_end: bytes
     prev_kv: bool
-    def __init__(
-        self,
-        key: _Optional[bytes] = ...,
-        range_end: _Optional[bytes] = ...,
-        prev_kv: bool = ...,
-    ) -> None: ...
+    def __init__(self, key: _Optional[bytes] = ..., range_end: _Optional[bytes] = ..., prev_kv: bool = ...) -> None: ...
 
 class DeleteRangeResponse(_message.Message):
     __slots__ = ("header", "deleted", "prev_kvs")
@@ -224,12 +219,7 @@ class RequestOp(_message.Message):
     ) -> None: ...
 
 class ResponseOp(_message.Message):
-    __slots__ = (
-        "response_range",
-        "response_put",
-        "response_delete_range",
-        "response_txn",
-    )
+    __slots__ = ("response_range", "response_put", "response_delete_range", "response_txn")
     RESPONSE_RANGE_FIELD_NUMBER: _ClassVar[int]
     RESPONSE_PUT_FIELD_NUMBER: _ClassVar[int]
     RESPONSE_DELETE_RANGE_FIELD_NUMBER: _ClassVar[int]
@@ -247,17 +237,7 @@ class ResponseOp(_message.Message):
     ) -> None: ...
 
 class Compare(_message.Message):
-    __slots__ = (
-        "result",
-        "target",
-        "key",
-        "version",
-        "create_revision",
-        "mod_revision",
-        "value",
-        "lease",
-        "range_end",
-    )
+    __slots__ = ("result", "target", "key", "version", "create_revision", "mod_revision", "value", "lease", "range_end")
     class CompareResult(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         EQUAL: _ClassVar[Compare.CompareResult]
@@ -349,17 +329,13 @@ class CompactionRequest(_message.Message):
     PHYSICAL_FIELD_NUMBER: _ClassVar[int]
     revision: int
     physical: bool
-    def __init__(
-        self, revision: _Optional[int] = ..., physical: bool = ...
-    ) -> None: ...
+    def __init__(self, revision: _Optional[int] = ..., physical: bool = ...) -> None: ...
 
 class CompactionResponse(_message.Message):
     __slots__ = ("header",)
     HEADER_FIELD_NUMBER: _ClassVar[int]
     header: ResponseHeader
-    def __init__(
-        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...
-    ) -> None: ...
+    def __init__(self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...) -> None: ...
 
 class HashRequest(_message.Message):
     __slots__ = ()
@@ -372,9 +348,7 @@ class HashResponse(_message.Message):
     header: ResponseHeader
     hash: int
     def __init__(
-        self,
-        header: _Optional[_Union[ResponseHeader, _Mapping]] = ...,
-        hash: _Optional[int] = ...,
+        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ..., hash: _Optional[int] = ...
     ) -> None: ...
 
 class HashKVRequest(_message.Message):
@@ -433,14 +407,7 @@ class WatchRequest(_message.Message):
     ) -> None: ...
 
 class WatchCreateRequest(_message.Message):
-    __slots__ = (
-        "key",
-        "range_end",
-        "start_revision",
-        "progress_notify",
-        "filters",
-        "prev_kv",
-    )
+    __slots__ = ("key", "range_end", "start_revision", "progress_notify", "filters", "prev_kv")
     class FilterType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         NOPUT: _ClassVar[WatchCreateRequest.FilterType]
@@ -481,15 +448,7 @@ class WatchProgressRequest(_message.Message):
     def __init__(self) -> None: ...
 
 class WatchResponse(_message.Message):
-    __slots__ = (
-        "header",
-        "watch_id",
-        "created",
-        "canceled",
-        "compact_revision",
-        "cancel_reason",
-        "events",
-    )
+    __slots__ = ("header", "watch_id", "created", "canceled", "compact_revision", "cancel_reason", "events")
     HEADER_FIELD_NUMBER: _ClassVar[int]
     WATCH_ID_FIELD_NUMBER: _ClassVar[int]
     CREATED_FIELD_NUMBER: _ClassVar[int]
@@ -551,9 +510,7 @@ class LeaseRevokeResponse(_message.Message):
     __slots__ = ("header",)
     HEADER_FIELD_NUMBER: _ClassVar[int]
     header: ResponseHeader
-    def __init__(
-        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...
-    ) -> None: ...
+    def __init__(self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...) -> None: ...
 
 class LeaseKeepAliveRequest(_message.Message):
     __slots__ = ("ID",)
@@ -668,9 +625,7 @@ class MemberUpdateRequest(_message.Message):
     PEERURLS_FIELD_NUMBER: _ClassVar[int]
     ID: int
     peerURLs: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(
-        self, ID: _Optional[int] = ..., peerURLs: _Optional[_Iterable[str]] = ...
-    ) -> None: ...
+    def __init__(self, ID: _Optional[int] = ..., peerURLs: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class MemberUpdateResponse(_message.Message):
     __slots__ = ("header", "members")
@@ -708,9 +663,7 @@ class DefragmentResponse(_message.Message):
     __slots__ = ("header",)
     HEADER_FIELD_NUMBER: _ClassVar[int]
     header: ResponseHeader
-    def __init__(
-        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...
-    ) -> None: ...
+    def __init__(self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...) -> None: ...
 
 class MoveLeaderRequest(_message.Message):
     __slots__ = ("targetID",)
@@ -722,9 +675,7 @@ class MoveLeaderResponse(_message.Message):
     __slots__ = ("header",)
     HEADER_FIELD_NUMBER: _ClassVar[int]
     header: ResponseHeader
-    def __init__(
-        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...
-    ) -> None: ...
+    def __init__(self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...) -> None: ...
 
 class AlarmRequest(_message.Message):
     __slots__ = ("action", "memberID", "alarm")
@@ -756,11 +707,7 @@ class AlarmMember(_message.Message):
     ALARM_FIELD_NUMBER: _ClassVar[int]
     memberID: int
     alarm: AlarmType
-    def __init__(
-        self,
-        memberID: _Optional[int] = ...,
-        alarm: _Optional[_Union[AlarmType, str]] = ...,
-    ) -> None: ...
+    def __init__(self, memberID: _Optional[int] = ..., alarm: _Optional[_Union[AlarmType, str]] = ...) -> None: ...
 
 class AlarmResponse(_message.Message):
     __slots__ = ("header", "alarms")
@@ -816,9 +763,7 @@ class AuthenticateRequest(_message.Message):
     PASSWORD_FIELD_NUMBER: _ClassVar[int]
     name: str
     password: str
-    def __init__(
-        self, name: _Optional[str] = ..., password: _Optional[str] = ...
-    ) -> None: ...
+    def __init__(self, name: _Optional[str] = ..., password: _Optional[str] = ...) -> None: ...
 
 class AuthUserAddRequest(_message.Message):
     __slots__ = ("name", "password")
@@ -826,9 +771,7 @@ class AuthUserAddRequest(_message.Message):
     PASSWORD_FIELD_NUMBER: _ClassVar[int]
     name: str
     password: str
-    def __init__(
-        self, name: _Optional[str] = ..., password: _Optional[str] = ...
-    ) -> None: ...
+    def __init__(self, name: _Optional[str] = ..., password: _Optional[str] = ...) -> None: ...
 
 class AuthUserGetRequest(_message.Message):
     __slots__ = ("name",)
@@ -848,9 +791,7 @@ class AuthUserChangePasswordRequest(_message.Message):
     PASSWORD_FIELD_NUMBER: _ClassVar[int]
     name: str
     password: str
-    def __init__(
-        self, name: _Optional[str] = ..., password: _Optional[str] = ...
-    ) -> None: ...
+    def __init__(self, name: _Optional[str] = ..., password: _Optional[str] = ...) -> None: ...
 
 class AuthUserGrantRoleRequest(_message.Message):
     __slots__ = ("user", "role")
@@ -858,9 +799,7 @@ class AuthUserGrantRoleRequest(_message.Message):
     ROLE_FIELD_NUMBER: _ClassVar[int]
     user: str
     role: str
-    def __init__(
-        self, user: _Optional[str] = ..., role: _Optional[str] = ...
-    ) -> None: ...
+    def __init__(self, user: _Optional[str] = ..., role: _Optional[str] = ...) -> None: ...
 
 class AuthUserRevokeRoleRequest(_message.Message):
     __slots__ = ("name", "role")
@@ -868,9 +807,7 @@ class AuthUserRevokeRoleRequest(_message.Message):
     ROLE_FIELD_NUMBER: _ClassVar[int]
     name: str
     role: str
-    def __init__(
-        self, name: _Optional[str] = ..., role: _Optional[str] = ...
-    ) -> None: ...
+    def __init__(self, name: _Optional[str] = ..., role: _Optional[str] = ...) -> None: ...
 
 class AuthRoleAddRequest(_message.Message):
     __slots__ = ("name",)
@@ -905,9 +842,7 @@ class AuthRoleGrantPermissionRequest(_message.Message):
     name: str
     perm: _auth_pb2.Permission
     def __init__(
-        self,
-        name: _Optional[str] = ...,
-        perm: _Optional[_Union[_auth_pb2.Permission, _Mapping]] = ...,
+        self, name: _Optional[str] = ..., perm: _Optional[_Union[_auth_pb2.Permission, _Mapping]] = ...
     ) -> None: ...
 
 class AuthRoleRevokePermissionRequest(_message.Message):
@@ -919,27 +854,20 @@ class AuthRoleRevokePermissionRequest(_message.Message):
     key: str
     range_end: str
     def __init__(
-        self,
-        role: _Optional[str] = ...,
-        key: _Optional[str] = ...,
-        range_end: _Optional[str] = ...,
+        self, role: _Optional[str] = ..., key: _Optional[str] = ..., range_end: _Optional[str] = ...
     ) -> None: ...
 
 class AuthEnableResponse(_message.Message):
     __slots__ = ("header",)
     HEADER_FIELD_NUMBER: _ClassVar[int]
     header: ResponseHeader
-    def __init__(
-        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...
-    ) -> None: ...
+    def __init__(self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...) -> None: ...
 
 class AuthDisableResponse(_message.Message):
     __slots__ = ("header",)
     HEADER_FIELD_NUMBER: _ClassVar[int]
     header: ResponseHeader
-    def __init__(
-        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...
-    ) -> None: ...
+    def __init__(self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...) -> None: ...
 
 class AuthenticateResponse(_message.Message):
     __slots__ = ("header", "token")
@@ -948,18 +876,14 @@ class AuthenticateResponse(_message.Message):
     header: ResponseHeader
     token: str
     def __init__(
-        self,
-        header: _Optional[_Union[ResponseHeader, _Mapping]] = ...,
-        token: _Optional[str] = ...,
+        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ..., token: _Optional[str] = ...
     ) -> None: ...
 
 class AuthUserAddResponse(_message.Message):
     __slots__ = ("header",)
     HEADER_FIELD_NUMBER: _ClassVar[int]
     header: ResponseHeader
-    def __init__(
-        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...
-    ) -> None: ...
+    def __init__(self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...) -> None: ...
 
 class AuthUserGetResponse(_message.Message):
     __slots__ = ("header", "roles")
@@ -968,50 +892,38 @@ class AuthUserGetResponse(_message.Message):
     header: ResponseHeader
     roles: _containers.RepeatedScalarFieldContainer[str]
     def __init__(
-        self,
-        header: _Optional[_Union[ResponseHeader, _Mapping]] = ...,
-        roles: _Optional[_Iterable[str]] = ...,
+        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ..., roles: _Optional[_Iterable[str]] = ...
     ) -> None: ...
 
 class AuthUserDeleteResponse(_message.Message):
     __slots__ = ("header",)
     HEADER_FIELD_NUMBER: _ClassVar[int]
     header: ResponseHeader
-    def __init__(
-        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...
-    ) -> None: ...
+    def __init__(self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...) -> None: ...
 
 class AuthUserChangePasswordResponse(_message.Message):
     __slots__ = ("header",)
     HEADER_FIELD_NUMBER: _ClassVar[int]
     header: ResponseHeader
-    def __init__(
-        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...
-    ) -> None: ...
+    def __init__(self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...) -> None: ...
 
 class AuthUserGrantRoleResponse(_message.Message):
     __slots__ = ("header",)
     HEADER_FIELD_NUMBER: _ClassVar[int]
     header: ResponseHeader
-    def __init__(
-        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...
-    ) -> None: ...
+    def __init__(self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...) -> None: ...
 
 class AuthUserRevokeRoleResponse(_message.Message):
     __slots__ = ("header",)
     HEADER_FIELD_NUMBER: _ClassVar[int]
     header: ResponseHeader
-    def __init__(
-        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...
-    ) -> None: ...
+    def __init__(self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...) -> None: ...
 
 class AuthRoleAddResponse(_message.Message):
     __slots__ = ("header",)
     HEADER_FIELD_NUMBER: _ClassVar[int]
     header: ResponseHeader
-    def __init__(
-        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...
-    ) -> None: ...
+    def __init__(self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...) -> None: ...
 
 class AuthRoleGetResponse(_message.Message):
     __slots__ = ("header", "perm")
@@ -1032,9 +944,7 @@ class AuthRoleListResponse(_message.Message):
     header: ResponseHeader
     roles: _containers.RepeatedScalarFieldContainer[str]
     def __init__(
-        self,
-        header: _Optional[_Union[ResponseHeader, _Mapping]] = ...,
-        roles: _Optional[_Iterable[str]] = ...,
+        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ..., roles: _Optional[_Iterable[str]] = ...
     ) -> None: ...
 
 class AuthUserListResponse(_message.Message):
@@ -1044,31 +954,23 @@ class AuthUserListResponse(_message.Message):
     header: ResponseHeader
     users: _containers.RepeatedScalarFieldContainer[str]
     def __init__(
-        self,
-        header: _Optional[_Union[ResponseHeader, _Mapping]] = ...,
-        users: _Optional[_Iterable[str]] = ...,
+        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ..., users: _Optional[_Iterable[str]] = ...
     ) -> None: ...
 
 class AuthRoleDeleteResponse(_message.Message):
     __slots__ = ("header",)
     HEADER_FIELD_NUMBER: _ClassVar[int]
     header: ResponseHeader
-    def __init__(
-        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...
-    ) -> None: ...
+    def __init__(self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...) -> None: ...
 
 class AuthRoleGrantPermissionResponse(_message.Message):
     __slots__ = ("header",)
     HEADER_FIELD_NUMBER: _ClassVar[int]
     header: ResponseHeader
-    def __init__(
-        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...
-    ) -> None: ...
+    def __init__(self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...) -> None: ...
 
 class AuthRoleRevokePermissionResponse(_message.Message):
     __slots__ = ("header",)
     HEADER_FIELD_NUMBER: _ClassVar[int]
     header: ResponseHeader
-    def __init__(
-        self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...
-    ) -> None: ...
+    def __init__(self, header: _Optional[_Union[ResponseHeader, _Mapping]] = ...) -> None: ...

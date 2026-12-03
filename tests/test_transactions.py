@@ -56,11 +56,7 @@ class TestTransactions(TestBase):
     def test_nested_transaction_without_failure(self, etcd):
         status, _ = etcd.transaction(
             compare=[],
-            success=[
-                etcd.transactions.txn(
-                    compare=[], success=[etcd.transactions.put("/doot/nested", "x")]
-                )
-            ],
+            success=[etcd.transactions.txn(compare=[], success=[etcd.transactions.put("/doot/nested", "x")])],
         )
         assert status is True
         assert etcd.get("/doot/nested")[0] == b"x"
@@ -77,11 +73,7 @@ class TestTransactions(TestBase):
             compare=[],
             success=[
                 etcd.transactions.put("/doot/txn1", "1"),
-                etcd.transactions.txn(
-                    compare=[],
-                    success=[etcd.transactions.put("/doot/txn2", "2")],
-                    failure=[],
-                ),
+                etcd.transactions.txn(compare=[], success=[etcd.transactions.put("/doot/txn2", "2")], failure=[]),
             ],
             failure=[],
         )

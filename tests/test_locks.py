@@ -137,12 +137,8 @@ class TestLocks(TestBase):
             return original_transaction(*args, **kwargs)
 
         assert lock1.acquire() is True
-        with mock.patch.object(
-            etcd3.Etcd3Client, "watch", wraps=release_lock_before_watch
-        ):
-            with mock.patch.object(
-                etcd3.Etcd3Client, "transaction", wraps=transaction_wrapper
-            ):
+        with mock.patch.object(etcd3.Etcd3Client, "watch", wraps=release_lock_before_watch):
+            with mock.patch.object(etcd3.Etcd3Client, "transaction", wraps=transaction_wrapper):
                 assert lock2.acquire(timeout=5) is True
 
         # watch must be called only for lock2 once

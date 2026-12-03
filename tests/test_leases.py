@@ -23,24 +23,18 @@ class TestLeases(TestBase):
         lease = etcd.lease(1)
         lease.revoke()
 
-    @pytest.mark.skipif(
-        etcd_version.startswith("v3.0"), reason="requires etcd v3.1 or higher"
-    )
+    @pytest.mark.skipif(etcd_version.startswith("v3.0"), reason="requires etcd v3.1 or higher")
     def test_lease_keys_empty(self, etcd):
         lease = etcd.lease(1)
         assert lease.keys == []
 
-    @pytest.mark.skipif(
-        etcd_version.startswith("v3.0"), reason="requires etcd v3.1 or higher"
-    )
+    @pytest.mark.skipif(etcd_version.startswith("v3.0"), reason="requires etcd v3.1 or higher")
     def test_lease_single_key(self, etcd):
         lease = etcd.lease(1)
         etcd.put("/doot/lease_test", "this is a lease", lease=lease)
         assert lease.keys == [b"/doot/lease_test"]
 
-    @pytest.mark.skipif(
-        etcd_version.startswith("v3.0"), reason="requires etcd v3.1 or higher"
-    )
+    @pytest.mark.skipif(etcd_version.startswith("v3.0"), reason="requires etcd v3.1 or higher")
     def test_lease_expire(self, etcd):
         key = "/doot/lease_test_expire"
         lease = etcd.lease(1)

@@ -97,13 +97,7 @@ class Mod(BaseCompare):
 
 
 class Put:
-    def __init__(
-        self,
-        key: BytesOrStr,
-        value: BytesOrStr,
-        lease: LeaseLike = None,
-        prev_kv: bool = False,
-    ) -> None:
+    def __init__(self, key: BytesOrStr, value: BytesOrStr, lease: LeaseLike = None, prev_kv: bool = False) -> None:
         self.key = key
         self.value = value
         self.lease = lease
@@ -117,12 +111,7 @@ class Get:
 
 
 class Delete:
-    def __init__(
-        self,
-        key: BytesOrStr,
-        range_end: Optional[BytesOrStr] = None,
-        prev_kv: bool = False,
-    ) -> None:
+    def __init__(self, key: BytesOrStr, range_end: Optional[BytesOrStr] = None, prev_kv: bool = False) -> None:
         self.key = key
         self.range_end = range_end
         self.prev_kv = prev_kv

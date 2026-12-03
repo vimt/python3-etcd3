@@ -43,9 +43,7 @@ class TestAsyncKV:
         await aetcd.put("/other", "x")
         values = [v for v, _ in await collect(aetcd.get_prefix("/doot/range/"))]
         assert values == [b"0", b"1", b"2"]
-        descending = await collect(
-            aetcd.get_prefix("/doot/range/", sort_order="descend")
-        )
+        descending = await collect(aetcd.get_prefix("/doot/range/", sort_order="descend"))
         assert [v for v, _ in descending] == [b"2", b"1", b"0"]
         ranged = await collect(aetcd.get_range("/doot/range/1", "/doot/range/3"))
         assert [v for v, _ in ranged] == [b"1", b"2"]
@@ -73,10 +71,7 @@ class TestAsyncKV:
         await aetcd.put("/doot/t", "v")
         succeeded, responses = await aetcd.transaction(
             compare=[aetcd.transactions.value("/doot/t") == "v"],
-            success=[
-                aetcd.transactions.put("/doot/t2", "w"),
-                aetcd.transactions.get("/doot/t"),
-            ],
+            success=[aetcd.transactions.put("/doot/t2", "w"), aetcd.transactions.get("/doot/t")],
             failure=[],
         )
         assert succeeded is True
@@ -145,10 +140,7 @@ class TestAsyncErrors:
         good = aetcd.endpoint_in_use
         bad = etcd3.Endpoint("127.0.0.1", 1, secure=False)
         client = etcd3.AsyncMultiEndpointEtcd3Client(
-            endpoints=[
-                bad,
-                etcd3.Endpoint(good.host, good.netloc.split(":")[1], secure=False),
-            ],
+            endpoints=[bad, etcd3.Endpoint(good.host, good.netloc.split(":")[1], secure=False)],
             timeout=2,
             failover=True,
         )
@@ -190,9 +182,7 @@ def _public(cls):
 
 
 def _params(func):
-    return [
-        (p.name, p.kind, p.default) for p in inspect.signature(func).parameters.values()
-    ]
+    return [(p.name, p.kind, p.default) for p in inspect.signature(func).parameters.values()]
 
 
 @pytest.mark.parametrize(

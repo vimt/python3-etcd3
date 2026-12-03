@@ -28,9 +28,7 @@ import grpc._channel
 from . import _common, etcdrpc, exceptions, leases, locks, transactions, utils, watch
 from ._common import Alarm as Alarm
 from ._common import Endpoint as Endpoint
-from ._common import (
-    EtcdTokenCallCredentials as EtcdTokenCallCredentials,
-)
+from ._common import EtcdTokenCallCredentials as EtcdTokenCallCredentials
 from ._common import (
     GetAllOptions,
     GrpcOptions,
@@ -144,22 +142,15 @@ class MultiEndpointEtcd3Client:
             self._authenticate()
 
         elif any(cred_params):
-            raise Exception(
-                "if using authentication credentials both user and password "
-                "must be specified."
-            )
+            raise Exception("if using authentication credentials both user and password must be specified.")
 
         self.transactions = Transactions()
 
     def _authenticate(self) -> None:
         """Get a new auth token for the configured user."""
-        auth_request = etcdrpc.AuthenticateRequest(
-            name=cast(str, self._user), password=cast(str, self._password)
-        )
+        auth_request = etcdrpc.AuthenticateRequest(name=cast(str, self._user), password=cast(str, self._password))
         resp = self.authstub.Authenticate(auth_request, self.timeout)
-        self.metadata, self.call_credentials = _common.token_auth(
-            resp.token, self.endpoints.values()
-        )
+        self.metadata, self.call_credentials = _common.token_auth(resp.token, self.endpoints.values())
 
     def _renew_expired_token(self, exc: grpc.RpcError) -> bool:
         """Re-authenticate if `exc` says the auth token is no longer valid.
@@ -186,21 +177,11 @@ class MultiEndpointEtcd3Client:
         compare iterable was consumed building it).
         """
         try:
-            return method(
-                request,
-                self.timeout,
-                credentials=self.call_credentials,
-                metadata=self.metadata,
-            )
+            return method(request, self.timeout, credentials=self.call_credentials, metadata=self.metadata)
         except grpc.RpcError as exc:
             if not self._renew_expired_token(exc):
                 raise
-        return method(
-            request,
-            self.timeout,
-            credentials=self.call_credentials,
-            metadata=self.metadata,
-        )
+        return method(request, self.timeout, credentials=self.call_credentials, metadata=self.metadata)
 
     def _get_stub(self, name: str, stub_class: Callable[[grpc.Channel], _S]) -> _S:
         stub = self._stubs.get(name)
@@ -300,9 +281,7 @@ class MultiEndpointEtcd3Client:
 
     def _select_endpoint(self) -> Endpoint:
         """The endpoint to use (see _common.select_endpoint)."""
-        label = _common.select_endpoint(
-            self.endpoints, self._current_endpoint_label, self.failover
-        )
+        label = _common.select_endpoint(self.endpoints, self._current_endpoint_label, self.failover)
         self._current_endpoint_label = label
         return self.endpoints[label]
 
@@ -323,9 +302,7 @@ class MultiEndpointEtcd3Client:
 
     @staticmethod
     def get_secure_creds(
-        ca_cert: PathLike,
-        cert_key: Optional[PathLike] = None,
-        cert_cert: Optional[PathLike] = None,
+        ca_cert: PathLike, cert_key: Optional[PathLike] = None, cert_cert: Optional[PathLike] = None
     ) -> grpc.ChannelCredentials:
         return _common.secure_creds(ca_cert, cert_key, cert_cert)
 
@@ -342,17 +319,13 @@ class MultiEndpointEtcd3Client:
         raise mapped from exc
 
     @_handle_errors
-    def get_response(
-        self, key: BytesOrStr, **kwargs: "Unpack[RangeOptions]"
-    ) -> etcdrpc.RangeResponse:
+    def get_response(self, key: BytesOrStr, **kwargs: "Unpack[RangeOptions]") -> etcdrpc.RangeResponse:
         """Get the value of a key from etcd."""
         range_request = _common.build_range_request(key, **kwargs)
 
         return self._call(self.kvstub.Range, range_request)
 
-    def get(
-        self, key: BytesOrStr, **kwargs: "Unpack[RangeOptions]"
-    ) -> Tuple[Optional[bytes], Optional[KVMetadata]]:
+    def get(self, key: BytesOrStr, **kwargs: "Unpack[RangeOptions]") -> Tuple[Optional[bytes], Optional[KVMetadata]]:
         """
         Get the value of a key from etcd.
 
@@ -377,17 +350,13 @@ class MultiEndpointEtcd3Client:
             return kv.value, KVMetadata(kv, range_response.header)
 
     @_handle_errors
-    def get_prefix_response(
-        self, key_prefix: BytesOrStr, **kwargs: "Unpack[RangeOptions]"
-    ) -> etcdrpc.RangeResponse:
+    def get_prefix_response(self, key_prefix: BytesOrStr, **kwargs: "Unpack[RangeOptions]") -> etcdrpc.RangeResponse:
         """Get a range of keys with a prefix."""
         if any(kwarg in kwargs for kwarg in ("key", "range_end")):
             raise TypeError("Don't use key or range_end with prefix")
 
         range_request = _common.build_range_request(
-            key=key_prefix,
-            range_end=utils.prefix_range_end(utils.to_bytes(key_prefix)),
-            **kwargs,
+            key=key_prefix, range_end=utils.prefix_range_end(utils.to_bytes(key_prefix)), **kwargs
         )
 
         return self._call(self.kvstub.Range, range_request)
@@ -404,10 +373,7 @@ class MultiEndpointEtcd3Client:
         :returns: sequence of (value, metadata) tuples
         """
         range_response = self.get_prefix_response(key_prefix, **kwargs)
-        return (
-            (kv.value, KVMetadata(kv, range_response.header))
-            for kv in range_response.kvs
-        )
+        return ((kv.value, KVMetadata(kv, range_response.header)) for kv in range_response.kvs)
 
     @_handle_errors
     def get_range_response(
@@ -420,20 +386,13 @@ class MultiEndpointEtcd3Client:
     ) -> etcdrpc.RangeResponse:
         """Get a range of keys."""
         range_request = _common.build_range_request(
-            key=range_start,
-            range_end=range_end,
-            sort_order=sort_order,
-            sort_target=sort_target,
-            **kwargs,
+            key=range_start, range_end=range_end, sort_order=sort_order, sort_target=sort_target, **kwargs
         )
 
         return self._call(self.kvstub.Range, range_request)
 
     def get_range(
-        self,
-        range_start: BytesOrStr,
-        range_end: BytesOrStr,
-        **kwargs: "Unpack[RangeOptions]",
+        self, range_start: BytesOrStr, range_end: BytesOrStr, **kwargs: "Unpack[RangeOptions]"
     ) -> Iterator[Tuple[bytes, KVMetadata]]:
         """
         Get a range of keys.
@@ -448,25 +407,16 @@ class MultiEndpointEtcd3Client:
 
     @_handle_errors
     def get_all_response(
-        self,
-        sort_order: SortOrder = None,
-        sort_target: SortTarget = "key",
-        keys_only: bool = False,
+        self, sort_order: SortOrder = None, sort_target: SortTarget = "key", keys_only: bool = False
     ) -> etcdrpc.RangeResponse:
         """Get all keys currently stored in etcd."""
         range_request = _common.build_range_request(
-            key=b"\0",
-            range_end=b"\0",
-            sort_order=sort_order,
-            sort_target=sort_target,
-            keys_only=keys_only,
+            key=b"\0", range_end=b"\0", sort_order=sort_order, sort_target=sort_target, keys_only=keys_only
         )
 
         return self._call(self.kvstub.Range, range_request)
 
-    def get_all(
-        self, **kwargs: "Unpack[GetAllOptions]"
-    ) -> Iterator[Tuple[bytes, KVMetadata]]:
+    def get_all(self, **kwargs: "Unpack[GetAllOptions]") -> Iterator[Tuple[bytes, KVMetadata]]:
         """
         Get all keys currently stored in etcd.
 
@@ -479,11 +429,7 @@ class MultiEndpointEtcd3Client:
 
     @_handle_errors
     def put(
-        self,
-        key: BytesOrStr,
-        value: BytesOrStr,
-        lease: LeaseLike = None,
-        prev_kv: bool = False,
+        self, key: BytesOrStr, value: BytesOrStr, lease: LeaseLike = None, prev_kv: bool = False
     ) -> etcdrpc.PutResponse:
         """
         Save a value to etcd.
@@ -506,15 +452,11 @@ class MultiEndpointEtcd3Client:
         :returns: a response containing a header and the prev_kv
         :rtype: :class:`.rpc_pb2.PutResponse`
         """
-        put_request = _common.build_put_request(
-            key, value, lease=lease, prev_kv=prev_kv
-        )
+        put_request = _common.build_put_request(key, value, lease=lease, prev_kv=prev_kv)
         return self._call(self.kvstub.Put, put_request)
 
     @_handle_errors
-    def put_if_not_exists(
-        self, key: BytesOrStr, value: BytesOrStr, lease: LeaseLike = None
-    ) -> bool:
+    def put_if_not_exists(self, key: BytesOrStr, value: BytesOrStr, lease: LeaseLike = None) -> bool:
         """
         Atomically puts a value only if the key previously had no value.
 
@@ -539,9 +481,7 @@ class MultiEndpointEtcd3Client:
         return status
 
     @_handle_errors
-    def replace(
-        self, key: BytesOrStr, initial_value: BytesOrStr, new_value: BytesOrStr
-    ) -> bool:
+    def replace(self, key: BytesOrStr, initial_value: BytesOrStr, new_value: BytesOrStr) -> bool:
         """
         Atomically replace the value of a key with a new value.
 
@@ -567,17 +507,10 @@ class MultiEndpointEtcd3Client:
         return status
 
     @overload
-    def delete(
-        self,
-        key: BytesOrStr,
-        prev_kv: bool = ...,
-        return_response: Literal[False] = ...,
-    ) -> bool: ...
+    def delete(self, key: BytesOrStr, prev_kv: bool = ..., return_response: Literal[False] = ...) -> bool: ...
 
     @overload
-    def delete(
-        self, key: BytesOrStr, prev_kv: bool, return_response: Literal[True]
-    ) -> etcdrpc.DeleteRangeResponse: ...
+    def delete(self, key: BytesOrStr, prev_kv: bool, return_response: Literal[True]) -> etcdrpc.DeleteRangeResponse: ...
 
     @overload
     def delete(
@@ -610,9 +543,7 @@ class MultiEndpointEtcd3Client:
     @_handle_errors
     def delete_prefix(self, prefix: BytesOrStr) -> etcdrpc.DeleteRangeResponse:
         """Delete a range of keys with a prefix in etcd."""
-        delete_request = _common.build_delete_request(
-            prefix, range_end=utils.prefix_range_end(utils.to_bytes(prefix))
-        )
+        delete_request = _common.build_delete_request(prefix, range_end=utils.prefix_range_end(utils.to_bytes(prefix)))
         return self._call(self.kvstub.DeleteRange, delete_request)
 
     @_handle_errors
@@ -631,20 +562,11 @@ class MultiEndpointEtcd3Client:
             leader = None
 
         return Status(
-            status_response.version,
-            status_response.dbSize,
-            leader,
-            status_response.raftIndex,
-            status_response.raftTerm,
+            status_response.version, status_response.dbSize, leader, status_response.raftIndex, status_response.raftTerm
         )
 
     @_handle_errors
-    def add_watch_callback(
-        self,
-        key: BytesOrStr,
-        callback: WatchCallback,
-        **kwargs: "Unpack[WatchOptions]",
-    ) -> int:
+    def add_watch_callback(self, key: BytesOrStr, callback: WatchCallback, **kwargs: "Unpack[WatchOptions]") -> int:
         """
         Watch a key or range of keys and call a callback on every response.
 
@@ -664,10 +586,7 @@ class MultiEndpointEtcd3Client:
 
     @_handle_errors
     def add_watch_prefix_callback(
-        self,
-        key_prefix: BytesOrStr,
-        callback: WatchCallback,
-        **kwargs: "Unpack[WatchOptions]",
+        self, key_prefix: BytesOrStr, callback: WatchCallback, **kwargs: "Unpack[WatchOptions]"
     ) -> int:
         """
         Watch a prefix and call a callback on every response.
@@ -686,9 +605,7 @@ class MultiEndpointEtcd3Client:
         return self.add_watch_callback(key_prefix, callback, **kwargs)
 
     @_handle_errors
-    def watch_response(
-        self, key: BytesOrStr, **kwargs: "Unpack[WatchOptions]"
-    ) -> ResponsesAndCancel:
+    def watch_response(self, key: BytesOrStr, **kwargs: "Unpack[WatchOptions]") -> ResponsesAndCancel:
         """
         Watch a key.
 
@@ -745,9 +662,7 @@ class MultiEndpointEtcd3Client:
         weakref.finalize(responses, watcher.cancel, watch_id).atexit = False
         return responses, cancel
 
-    def watch(
-        self, key: BytesOrStr, **kwargs: "Unpack[WatchOptions]"
-    ) -> EventsAndCancel:
+    def watch(self, key: BytesOrStr, **kwargs: "Unpack[WatchOptions]") -> EventsAndCancel:
         """
         Watch a key.
 
@@ -767,9 +682,7 @@ class MultiEndpointEtcd3Client:
         response_iterator, cancel = self.watch_response(key, **kwargs)
         return utils.response_to_event_iterator(response_iterator), cancel
 
-    def watch_prefix_response(
-        self, key_prefix: BytesOrStr, **kwargs: "Unpack[WatchOptions]"
-    ) -> ResponsesAndCancel:
+    def watch_prefix_response(self, key_prefix: BytesOrStr, **kwargs: "Unpack[WatchOptions]") -> ResponsesAndCancel:
         """
         Watch a range of keys with a prefix.
 
@@ -780,9 +693,7 @@ class MultiEndpointEtcd3Client:
         kwargs["range_end"] = utils.prefix_range_end(utils.to_bytes(key_prefix))
         return self.watch_response(key_prefix, **kwargs)
 
-    def watch_prefix(
-        self, key_prefix: BytesOrStr, **kwargs: "Unpack[WatchOptions]"
-    ) -> EventsAndCancel:
+    def watch_prefix(self, key_prefix: BytesOrStr, **kwargs: "Unpack[WatchOptions]") -> EventsAndCancel:
         """
         Watch a range of keys with a prefix.
 
@@ -795,10 +706,7 @@ class MultiEndpointEtcd3Client:
 
     @_handle_errors
     def watch_once_response(
-        self,
-        key: BytesOrStr,
-        timeout: Optional[float] = None,
-        **kwargs: "Unpack[WatchOptions]",
+        self, key: BytesOrStr, timeout: Optional[float] = None, **kwargs: "Unpack[WatchOptions]"
     ) -> WatchResponse:
         """
         Watch a key and stop after the first response.
@@ -833,12 +741,7 @@ class MultiEndpointEtcd3Client:
             raise exceptions.Etcd3Exception("watch ended before a response arrived")
         return response
 
-    def watch_once(
-        self,
-        key: BytesOrStr,
-        timeout: Optional[float] = None,
-        **kwargs: "Unpack[WatchOptions]",
-    ) -> Event:
+    def watch_once(self, key: BytesOrStr, timeout: Optional[float] = None, **kwargs: "Unpack[WatchOptions]") -> Event:
         """
         Watch a key and stop after the first event.
 
@@ -854,10 +757,7 @@ class MultiEndpointEtcd3Client:
         return response.events[0]
 
     def watch_prefix_once_response(
-        self,
-        key_prefix: BytesOrStr,
-        timeout: Optional[float] = None,
-        **kwargs: "Unpack[WatchOptions]",
+        self, key_prefix: BytesOrStr, timeout: Optional[float] = None, **kwargs: "Unpack[WatchOptions]"
     ) -> WatchResponse:
         """
         Watch a range of keys with a prefix and stop after the first response.
@@ -869,10 +769,7 @@ class MultiEndpointEtcd3Client:
         return self.watch_once_response(key_prefix, timeout=timeout, **kwargs)
 
     def watch_prefix_once(
-        self,
-        key_prefix: BytesOrStr,
-        timeout: Optional[float] = None,
-        **kwargs: "Unpack[WatchOptions]",
+        self, key_prefix: BytesOrStr, timeout: Optional[float] = None, **kwargs: "Unpack[WatchOptions]"
     ) -> Event:
         """
         Watch a range of keys with a prefix and stop after the first event.
@@ -946,14 +843,8 @@ class MultiEndpointEtcd3Client:
         :rtype: :class:`.Lease`
         """
         lease_grant_request = etcdrpc.LeaseGrantRequest(TTL=ttl, ID=lease_id)
-        lease_grant_response = self._call(
-            self.leasestub.LeaseGrant, lease_grant_request
-        )
-        return leases.Lease(
-            lease_id=lease_grant_response.ID,
-            ttl=lease_grant_response.TTL,
-            etcd_client=self,
-        )
+        lease_grant_response = self._call(self.leasestub.LeaseGrant, lease_grant_request)
+        return leases.Lease(lease_id=lease_grant_response.ID, ttl=lease_grant_response.TTL, etcd_client=self)
 
     @_handle_errors
     def revoke_lease(self, lease_id: int) -> None:
@@ -970,9 +861,7 @@ class MultiEndpointEtcd3Client:
         keep_alive_request = etcdrpc.LeaseKeepAliveRequest(ID=lease_id)
         yield from self._keep_alive_once(keep_alive_request)
 
-    def _keep_alive_once(
-        self, request: etcdrpc.LeaseKeepAliveRequest
-    ) -> List[etcdrpc.LeaseKeepAliveResponse]:
+    def _keep_alive_once(self, request: etcdrpc.LeaseKeepAliveRequest) -> List[etcdrpc.LeaseKeepAliveResponse]:
         """Send one keep-alive and return its response.
 
         The request stream stays open until the response arrives: closing it
@@ -987,10 +876,7 @@ class MultiEndpointEtcd3Client:
             answered.wait()
 
         call = self.leasestub.LeaseKeepAlive(
-            requests(),
-            self.timeout,
-            credentials=self.call_credentials,
-            metadata=self.metadata,
+            requests(), self.timeout, credentials=self.call_credentials, metadata=self.metadata
         )
         try:
             for response in call:
@@ -1007,9 +893,7 @@ class MultiEndpointEtcd3Client:
         return self._call(self.leasestub.LeaseTimeToLive, ttl_request)
 
     @_handle_errors
-    def lock(
-        self, name: str, ttl: int = 60, timeout: Optional[float] = 10
-    ) -> locks.Lock:
+    def lock(self, name: str, ttl: int = 60, timeout: Optional[float] = 10) -> locks.Lock:
         """
         Create a new lock.
 
@@ -1043,13 +927,7 @@ class MultiEndpointEtcd3Client:
         member_add_response = self._call(self.clusterstub.MemberAdd, member_add_request)
 
         member = member_add_response.member
-        return Member(
-            member.ID,
-            member.name,
-            list(member.peerURLs),
-            list(member.clientURLs),
-            etcd_client=self,
-        )
+        return Member(member.ID, member.name, list(member.peerURLs), list(member.clientURLs), etcd_client=self)
 
     @_handle_errors
     def remove_member(self, member_id: int) -> None:
@@ -1070,9 +948,7 @@ class MultiEndpointEtcd3Client:
         :param peer_urls: new list of peer urls the member will use to
                           communicate with the cluster
         """
-        member_update_request = etcdrpc.MemberUpdateRequest(
-            ID=member_id, peerURLs=peer_urls
-        )
+        member_update_request = etcdrpc.MemberUpdateRequest(ID=member_id, peerURLs=peer_urls)
         self._call(self.clusterstub.MemberUpdate, member_update_request)
 
     @property
@@ -1084,18 +960,10 @@ class MultiEndpointEtcd3Client:
 
         """
         member_list_request = etcdrpc.MemberListRequest()
-        member_list_response = self._call(
-            self.clusterstub.MemberList, member_list_request
-        )
+        member_list_response = self._call(self.clusterstub.MemberList, member_list_request)
 
         for member in member_list_response.members:
-            yield Member(
-                member.ID,
-                member.name,
-                list(member.peerURLs),
-                list(member.clientURLs),
-                etcd_client=self,
-            )
+            yield Member(member.ID, member.name, list(member.peerURLs), list(member.clientURLs), etcd_client=self)
 
     @_handle_errors
     def compact(self, revision: int, physical: bool = False) -> None:
@@ -1111,9 +979,7 @@ class MultiEndpointEtcd3Client:
                          such that compacted entries are totally removed from
                          the backend database
         """
-        compact_request = etcdrpc.CompactionRequest(
-            revision=revision, physical=physical
-        )
+        compact_request = etcdrpc.CompactionRequest(revision=revision, physical=physical)
         self._call(self.kvstub.Compact, compact_request)
 
     @_handle_errors
@@ -1151,9 +1017,7 @@ class MultiEndpointEtcd3Client:
         return [Alarm(alarm.alarm, alarm.memberID) for alarm in alarm_response.alarms]
 
     @_handle_errors
-    def list_alarms(
-        self, member_id: int = 0, alarm_type: Literal["none", "no space"] = "none"
-    ) -> Iterator[Alarm]:
+    def list_alarms(self, member_id: int = 0, alarm_type: Literal["none", "no space"] = "none") -> Iterator[Alarm]:
         """List the activated alarms.
 
         :param member_id:
@@ -1190,10 +1054,7 @@ class MultiEndpointEtcd3Client:
         """
         snapshot_request = etcdrpc.SnapshotRequest()
         snapshot_response = self.maintenancestub.Snapshot(
-            snapshot_request,
-            self.timeout,
-            credentials=self.call_credentials,
-            metadata=self.metadata,
+            snapshot_request, self.timeout, credentials=self.call_credentials, metadata=self.metadata
         )
 
         for response in snapshot_response:
@@ -1258,13 +1119,7 @@ class Etcd3Client(MultiEndpointEtcd3Client):
             credentials = None
 
         # Step 2: create Endpoint
-        ep = Endpoint(
-            host,
-            port,
-            secure=self.uses_secure_channel,
-            creds=credentials,
-            opts=grpc_options,
-        )
+        ep = Endpoint(host, port, secure=self.uses_secure_channel, creds=credentials, opts=grpc_options)
 
         super().__init__(endpoints=[ep], timeout=timeout, user=user, password=password)
 

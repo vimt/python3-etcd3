@@ -20,8 +20,7 @@ from etcd3 import etcdrpc
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(
-        not (shutil.which("etcd") and shutil.which("openssl")),
-        reason="needs the etcd and openssl binaries",
+        not (shutil.which("etcd") and shutil.which("openssl")), reason="needs the etcd and openssl binaries"
     ),
 ]
 
@@ -60,8 +59,7 @@ def certs(tmp_path_factory):
         "server",
         # etcd's embedded gateway dials itself with the server cert, so it
         # needs clientAuth as well as serverAuth.
-        "subjectAltName=DNS:localhost,IP:127.0.0.1\n"
-        "extendedKeyUsage=serverAuth,clientAuth\n",
+        "subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth,clientAuth\n",
         d,
     )
     _issue("client", "extendedKeyUsage=clientAuth\n", d)
@@ -99,9 +97,7 @@ def _start_etcd(certs, tmp_path, client_cert_auth):
             if proc.poll() is not None or time.time() > deadline:
                 proc.kill()
                 log.close()
-                raise RuntimeError(
-                    "etcd failed to start:\n" + (tmp_path / "etcd.log").read_text()
-                ) from None
+                raise RuntimeError("etcd failed to start:\n" + (tmp_path / "etcd.log").read_text()) from None
             time.sleep(0.2)
     return proc, log, kwargs
 
@@ -152,9 +148,7 @@ class TestTLS:
                 client.get("/doot/mtls")
 
     def test_plaintext_client_against_tls_server_fails(self, tls_etcd):
-        with etcd3.client(
-            host=tls_etcd["host"], port=tls_etcd["port"], timeout=2
-        ) as client:
+        with etcd3.client(host=tls_etcd["host"], port=tls_etcd["port"], timeout=2) as client:
             with pytest.raises((etcd3.exceptions.ConnectionFailedError, grpc.RpcError)):
                 client.get("/doot/tls")
 
@@ -164,22 +158,16 @@ class TestTLS:
             auth = etcdrpc.AuthStub(admin.channel)
             auth.RoleAdd(etcdrpc.AuthRoleAddRequest(name="root"))
             auth.UserAdd(etcdrpc.AuthUserAddRequest(name="root", password="pwd"))
-            auth.UserGrantRole(
-                etcdrpc.AuthUserGrantRoleRequest(user="root", role="root")
-            )
+            auth.UserGrantRole(etcdrpc.AuthUserGrantRoleRequest(user="root", role="root"))
             auth.AuthEnable(etcdrpc.AuthEnableRequest())
             try:
-                with etcd3.client(
-                    timeout=5, user="root", password="pwd", **tls_etcd
-                ) as client:
+                with etcd3.client(timeout=5, user="root", password="pwd", **tls_etcd) as client:
                     assert client.call_credentials is not None
                     client.put("/doot/tls-auth", "v")
                     assert client.get("/doot/tls-auth")[0] == b"v"
                     client.delete("/doot/tls-auth")
             finally:
-                token = auth.Authenticate(
-                    etcdrpc.AuthenticateRequest(name="root", password="pwd")
-                ).token
+                token = auth.Authenticate(etcdrpc.AuthenticateRequest(name="root", password="pwd")).token
                 md = (("token", token),)
                 auth.AuthDisable(etcdrpc.AuthDisableRequest(), metadata=md)
                 auth.UserDelete(etcdrpc.AuthUserDeleteRequest(name="root"))

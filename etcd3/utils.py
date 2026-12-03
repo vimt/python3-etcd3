@@ -48,9 +48,7 @@ def lease_to_id(lease: LeaseLike) -> int:
     return lease_id
 
 
-def response_to_event_iterator(
-    response_iterator: Iterable["WatchResponse"],
-) -> Iterator["Event"]:
+def response_to_event_iterator(response_iterator: Iterable["WatchResponse"]) -> Iterator["Event"]:
     """Convert a watch response iterator to an event iterator."""
     for response in response_iterator:
         yield from response.events

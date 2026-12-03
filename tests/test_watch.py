@@ -120,9 +120,7 @@ class TestWatch(TestBase):
             assert compacted_revision == compact_revision
 
             change_count = 0
-            events_iterator, cancel = etcd.watch(
-                b"/watchcompation", start_revision=compacted_revision
-            )
+            events_iterator, cancel = etcd.watch(b"/watchcompation", start_revision=compacted_revision)
             for event in events_iterator:
                 assert event.key == b"/watchcompation"
                 assert event.value == utils.to_bytes(str(change_count))
@@ -148,11 +146,7 @@ class TestWatch(TestBase):
 
         def add_callback_mock(*args, **kwargs):
             callback = args[1]
-            t = threading.Thread(
-                name="pass_exception_to_callback",
-                target=pass_exception_to_callback,
-                args=[callback],
-            )
+            t = threading.Thread(name="pass_exception_to_callback", target=pass_exception_to_callback, args=[callback])
             t.start()
             return 1
 
@@ -239,9 +233,7 @@ class TestWatch(TestBase):
         t = threading.Thread(name="update_key_prefix", target=update_key)
         t.start()
 
-        watch_id = etcd.add_watch_prefix_callback(
-            "/doot/watch/prefix/callback/", callback
-        )
+        watch_id = etcd.add_watch_prefix_callback("/doot/watch/prefix/callback/", callback)
 
         t.join()
         etcd.cancel_watch(watch_id)
@@ -279,9 +271,7 @@ class TestWatch(TestBase):
         t.start()
 
         watch_id = etcd.add_watch_prefix_callback(
-            "/doot/watch/prefix/callback/",
-            callback,
-            filters=[etcdrpc.WatchCreateRequest.FilterType.Value("NODELETE")],
+            "/doot/watch/prefix/callback/", callback, filters=[etcdrpc.WatchCreateRequest.FilterType.Value("NODELETE")]
         )
 
         t.join()
@@ -311,9 +301,7 @@ class TestWatch(TestBase):
         # Test watch_response & watch_once_response
         revision = etcd.put("/doot/watch", "0").header.revision
         etcd.put("/doot/watch", "1")
-        responses_iterator, cancel = etcd.watch_response(
-            "/doot/watch", start_revision=revision
-        )
+        responses_iterator, cancel = etcd.watch_response("/doot/watch", start_revision=revision)
 
         response_1 = next(responses_iterator)
         cancel()
@@ -334,19 +322,13 @@ class TestWatch(TestBase):
             etcd.transactions.put("/doot/watch/prefix/0", "0"),
             etcd.transactions.put("/doot/watch/prefix/1", "1"),
         ]
-        revision = etcd.transaction([], success_ops, [])[1][
-            0
-        ].response_put.header.revision
+        revision = etcd.transaction([], success_ops, [])[1][0].response_put.header.revision
 
-        responses_iterator, cancel = etcd.watch_prefix_response(
-            "/doot/watch/prefix/", start_revision=revision
-        )
+        responses_iterator, cancel = etcd.watch_prefix_response("/doot/watch/prefix/", start_revision=revision)
 
         response_1 = next(responses_iterator)
         cancel()
-        response_2 = etcd.watch_prefix_once_response(
-            "/doot/watch/prefix/", start_revision=revision
-        )
+        response_2 = etcd.watch_prefix_once_response("/doot/watch/prefix/", start_revision=revision)
 
         for response in [response_1, response_2]:
             count = 0
@@ -391,9 +373,7 @@ class TestWatch(TestBase):
         etcd.compact(compact_revision)
 
         with pytest.raises(etcd3.exceptions.RevisionCompactedError) as exc_info:
-            etcd.watch_once(
-                "/doot/compacted", timeout=5, start_revision=meta.mod_revision
-            )
+            etcd.watch_once("/doot/compacted", timeout=5, start_revision=meta.mod_revision)
         assert exc_info.value.compacted_revision == compact_revision
 
     def test_callback_can_add_a_watch(self, etcd):
@@ -452,9 +432,7 @@ class TestWatchCompaction:
             def responses():
                 # The create request, answered with the compaction rejection.
                 next(request_iter)
-                yield etcdrpc.WatchResponse(
-                    created=True, compact_revision=compacted_revision
-                )
+                yield etcdrpc.WatchResponse(created=True, compact_revision=compacted_revision)
                 # A real server leaves the stream open afterwards.
                 for _ in request_iter:
                     pass
@@ -543,10 +521,7 @@ class TestWatchCanceled:
         watcher = self._watcher(
             [
                 etcdrpc.WatchResponse(
-                    created=True,
-                    canceled=True,
-                    watch_id=-1,
-                    cancel_reason="etcdserver: invalid auth token",
+                    created=True, canceled=True, watch_id=-1, cancel_reason="etcdserver: invalid auth token"
                 )
             ]
         )
@@ -569,9 +544,7 @@ class TestWatchCanceled:
         watcher = self._watcher(
             [
                 etcdrpc.WatchResponse(created=True, watch_id=3),
-                etcdrpc.WatchResponse(
-                    watch_id=3, canceled=True, cancel_reason="permission denied"
-                ),
+                etcdrpc.WatchResponse(watch_id=3, canceled=True, cancel_reason="permission denied"),
             ]
         )
         try:
@@ -607,9 +580,7 @@ class FakeStream:
         self._request_iter = request_iter
 
     def start(self):
-        threading.Thread(
-            target=self._read, args=(self._request_iter,), daemon=True
-        ).start()
+        threading.Thread(target=self._read, args=(self._request_iter,), daemon=True).start()
 
     def _read(self, request_iter):
         for rq in request_iter:
@@ -657,11 +628,7 @@ class FakeWatchServer:
             stream.send(created=True, canceled=True, watch_id=-1, cancel_reason=reason)
             return
         self._next_id += 1
-        stream.send(
-            created=True,
-            watch_id=self._next_id,
-            header=etcdrpc.ResponseHeader(revision=9),
-        )
+        stream.send(created=True, watch_id=self._next_id, header=etcdrpc.ResponseHeader(revision=9))
 
     def event(self, stream_index, watch_id, value, revision):
         kv = kv_pb2.KeyValue(key=b"/foo", value=value, mod_revision=revision)
@@ -708,12 +675,7 @@ class TestWatchReconnect:
     """A broken watch stream is reopened and its watches resumed."""
 
     def _watcher(self, server, **kwargs):
-        return etcd3.watch.Watcher(
-            server,
-            timeout=5,
-            stream_factory=lambda: (server, None, None),
-            **kwargs,
-        )
+        return etcd3.watch.Watcher(server, timeout=5, stream_factory=lambda: (server, None, None), **kwargs)
 
     def test_resumes_after_the_last_delivered_revision(self):
         server = FakeWatchServer()
@@ -823,9 +785,7 @@ class TestWatchReconnect:
 
         def refuse(stream_index, create):
             if stream_index == 1:
-                return "rpc error: code = Unauthenticated desc = " + (
-                    "etcdserver: invalid auth token"
-                )
+                return "rpc error: code = Unauthenticated desc = " + ("etcdserver: invalid auth token")
             return None
 
         server = FakeWatchServer(refuse=refuse)
@@ -902,10 +862,7 @@ class TestWatchStateMachine:
 
     def _state(self, renew_token=None):
         settings = types.SimpleNamespace(
-            reconnect=True,
-            max_backoff=5.0,
-            _cancelled_ids=set(),
-            _renew_token=renew_token,
+            reconnect=True, max_backoff=5.0, _cancelled_ids=set(), _renew_token=renew_token
         )
         driver = FakeDriver()
         return etcd3.watch._WatchState(driver, settings), driver
@@ -927,11 +884,7 @@ class TestWatchStateMachine:
     def _created(self, state, server_id, revision=9):
         state.on_response(
             state._stream.generation,
-            etcdrpc.WatchResponse(
-                created=True,
-                watch_id=server_id,
-                header=etcdrpc.ResponseHeader(revision=revision),
-            ),
+            etcdrpc.WatchResponse(created=True, watch_id=server_id, header=etcdrpc.ResponseHeader(revision=revision)),
         )
 
     def _end(self, state, err):
@@ -1004,10 +957,7 @@ class TestWatchStateMachine:
         state.on_response(
             state._stream.generation,
             etcdrpc.WatchResponse(
-                created=True,
-                canceled=True,
-                watch_id=-1,
-                cancel_reason="etcdserver: invalid auth token",
+                created=True, canceled=True, watch_id=-1, cancel_reason="etcdserver: invalid auth token"
             ),
         )
         assert driver.renewals == 1 and not future.wait(0)
@@ -1025,9 +975,7 @@ class TestWatchStateMachine:
 
         state.on_restart()
         kv = kv_pb2.KeyValue(key=b"/foo", value=b"late", mod_revision=20)
-        state.on_response(
-            old, etcdrpc.WatchResponse(watch_id=1, events=[kv_pb2.Event(kv=kv)])
-        )
+        state.on_response(old, etcdrpc.WatchResponse(watch_id=1, events=[kv_pb2.Event(kv=kv)]))
         state.on_end(old, FakeRpcError(grpc.StatusCode.UNAVAILABLE))
 
         assert driver.dispatched == []
@@ -1104,11 +1052,7 @@ class ModelEtcd(FakeWatchServer):
             self._next_id += 1
             watch_id = self._next_id
             start = create.start_revision or self.revision + 1
-            stream.send(
-                created=True,
-                watch_id=watch_id,
-                header=etcdrpc.ResponseHeader(revision=self.revision),
-            )
+            stream.send(created=True, watch_id=watch_id, header=etcdrpc.ResponseHeader(revision=self.revision))
             for revision, value in self.log:
                 if revision >= start:
                     self._send_event(stream, watch_id, revision, value)
@@ -1128,19 +1072,14 @@ class ModelEtcd(FakeWatchServer):
             self.log.append((self.revision, value))
             for index, watches in self.live.items():
                 for watch_id in watches:
-                    self._send_event(
-                        self.streams[index], watch_id, self.revision, value
-                    )
+                    self._send_event(self.streams[index], watch_id, self.revision, value)
 
     def wait_live(self, watches, timeout=5):
         """Wait until the current stream carries `watches` watches."""
         deadline = time.time() + timeout
         while True:
             with self.lock:
-                if (
-                    self.streams
-                    and len(self.live.get(len(self.streams) - 1, {})) == watches
-                ):
+                if self.streams and len(self.live.get(len(self.streams) - 1, {})) == watches:
                     return
             assert time.time() < deadline, "watches not resumed"
             time.sleep(0.005)
@@ -1161,12 +1100,7 @@ class TestWatchResumeStress:
 
         rng = random.Random(int(os.environ.get("WATCH_STRESS_SEED", "1234")))
         server = ModelEtcd()
-        watcher = etcd3.watch.Watcher(
-            server,
-            timeout=5,
-            stream_factory=lambda: (server, None, None),
-            max_backoff=0.05,
-        )
+        watcher = etcd3.watch.Watcher(server, timeout=5, stream_factory=lambda: (server, None, None), max_backoff=0.05)
         from_start, from_now = Recorder(), Recorder()
         try:
             watcher.add_callback("/foo", from_start, start_revision=1)
@@ -1205,9 +1139,7 @@ class TestWatchCallbacks:
     def test_callback_can_add_a_watch(self):
         # kragniz/python-etcd3#187: this used to deadlock.
         server = FakeWatchServer()
-        watcher = etcd3.watch.Watcher(
-            server, timeout=5, stream_factory=lambda: (server, None, None)
-        )
+        watcher = etcd3.watch.Watcher(server, timeout=5, stream_factory=lambda: (server, None, None))
         added = []
 
         def callback(response):
@@ -1226,9 +1158,7 @@ class TestWatchCallbacks:
     def test_refused_token_on_a_new_create_is_renewed_and_retried(self):
         def refuse(stream_index, create):
             if stream_index == 0 and create.key == b"/second":
-                return "rpc error: code = Unauthenticated desc = " + (
-                    "etcdserver: invalid auth token"
-                )
+                return "rpc error: code = Unauthenticated desc = " + ("etcdserver: invalid auth token")
             return None
 
         server = FakeWatchServer(refuse=refuse)
@@ -1254,16 +1184,11 @@ class TestWatchCallbacks:
 
     def test_a_fresh_token_refused_again_is_raised(self):
         def refuse(stream_index, create):
-            return "rpc error: code = Unauthenticated desc = " + (
-                "etcdserver: invalid auth token"
-            )
+            return "rpc error: code = Unauthenticated desc = " + ("etcdserver: invalid auth token")
 
         server = FakeWatchServer(refuse=refuse)
         watcher = etcd3.watch.Watcher(
-            server,
-            timeout=5,
-            stream_factory=lambda: (server, None, None),
-            renew_token=lambda: True,
+            server, timeout=5, stream_factory=lambda: (server, None, None), renew_token=lambda: True
         )
         try:
             with pytest.raises(etcd3.exceptions.WatchCanceledError):
@@ -1311,9 +1236,7 @@ class TestDroppedWatchIterator(TestBase):
 class TestWatcherCloseRace:
     def test_add_racing_close_does_not_wait_forever(self):
         server = FakeWatchServer()
-        watcher = etcd3.watch.Watcher(
-            server, timeout=None, stream_factory=lambda: (server, None, None)
-        )
+        watcher = etcd3.watch.Watcher(server, timeout=None, stream_factory=lambda: (server, None, None))
         real_post = etcd3.watch._WatchLoop.post
         closer = []
 
@@ -1341,16 +1264,12 @@ class TestWatcherCloseRace:
         closer[0].join(5)
         # The add either made it before the close, which then ended it, or
         # went to a new loop.
-        assert "id" in result or isinstance(
-            result["err"], etcd3.exceptions.WatchCanceledError
-        )
+        assert "id" in result or isinstance(result["err"], etcd3.exceptions.WatchCanceledError)
         watcher.close()
 
     def test_is_idle_racing_close_does_not_wait_forever(self):
         server = FakeWatchServer()
-        watcher = etcd3.watch.Watcher(
-            server, timeout=5, stream_factory=lambda: (server, None, None)
-        )
+        watcher = etcd3.watch.Watcher(server, timeout=5, stream_factory=lambda: (server, None, None))
         watcher.add_callback("/foo", lambda _: None)
         real_post = etcd3.watch._WatchLoop.post
         closer = []
@@ -1364,10 +1283,7 @@ class TestWatcherCloseRace:
 
         result = {}
         with mock.patch.object(etcd3.watch._WatchLoop, "post", post):
-            thread = threading.Thread(
-                target=lambda: result.setdefault("idle", watcher.is_idle()),
-                daemon=True,
-            )
+            thread = threading.Thread(target=lambda: result.setdefault("idle", watcher.is_idle()), daemon=True)
             thread.start()
             thread.join(5)
         assert not thread.is_alive(), "is_idle() is stuck on a closed loop"
@@ -1376,9 +1292,7 @@ class TestWatcherCloseRace:
 
 class TestWatchCallbackEdges:
     def _watcher(self, server):
-        return etcd3.watch.Watcher(
-            server, timeout=5, stream_factory=lambda: (server, None, None)
-        )
+        return etcd3.watch.Watcher(server, timeout=5, stream_factory=lambda: (server, None, None))
 
     def test_responses_queued_before_a_cancel_are_dropped(self):
         server = FakeWatchServer()
@@ -1477,11 +1391,7 @@ class TestWatchCancelFromCallback:
     def test_no_response_after_a_callback_cancels_its_watch(self):
         for _ in range(20):
             server = FakeWatchServer()
-            watcher = etcd3.watch.Watcher(
-                server,
-                timeout=5,
-                stream_factory=lambda server=server: (server, None, None),
-            )
+            watcher = etcd3.watch.Watcher(server, timeout=5, stream_factory=lambda server=server: (server, None, None))
             seen = []
             ids = []
 
@@ -1508,9 +1418,7 @@ class TestDroppedIteratorFinalizer:
     def test_collected_while_the_watcher_lock_is_held(self):
         server = FakeWatchServer()
         client = etcd3.client(host="127.0.0.1", port=1)
-        client.watcher = etcd3.watch.Watcher(
-            server, timeout=5, stream_factory=lambda: (server, None, None)
-        )
+        client.watcher = etcd3.watch.Watcher(server, timeout=5, stream_factory=lambda: (server, None, None))
         holder = {}
         holder["events"], _ = client.watch_response("/foo", start_revision=1)
         done = threading.Event()

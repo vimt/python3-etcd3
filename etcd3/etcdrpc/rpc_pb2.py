@@ -11,9 +11,7 @@ from google.protobuf import runtime_version as _runtime_version
 from google.protobuf import symbol_database as _symbol_database
 from google.protobuf.internal import builder as _builder
 
-_runtime_version.ValidateProtobufRuntimeVersion(
-    _runtime_version.Domain.PUBLIC, 5, 29, 0, "", "rpc.proto"
-)
+_runtime_version.ValidateProtobufRuntimeVersion(_runtime_version.Domain.PUBLIC, 5, 29, 0, "", "rpc.proto")
 # @@protoc_insertion_point(imports)
 
 _sym_db = _symbol_database.Default()
@@ -32,11 +30,7 @@ _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, "rpc_pb2", _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
     _globals["DESCRIPTOR"]._loaded_options = None
-    _globals[
-        "DESCRIPTOR"
-    ]._serialized_options = (
-        b"\n\021io.etcd.jetcd.apiB\nJetcdProtoP\001\242\002\005Jetcd"
-    )
+    _globals["DESCRIPTOR"]._serialized_options = b"\n\021io.etcd.jetcd.apiB\nJetcdProtoP\001\242\002\005Jetcd"
     _globals["_ALARMTYPE"]._serialized_start = 7482
     _globals["_ALARMTYPE"]._serialized_end = 7516
     _globals["_RESPONSEHEADER"]._serialized_start = 49

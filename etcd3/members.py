@@ -39,10 +39,7 @@ class Member:
         return self._etcd_client
 
     def __str__(self) -> str:
-        return (
-            f"Member {self.id}: peer urls: {self.peer_urls}, client "
-            f"urls: {self.client_urls}"
-        )
+        return f"Member {self.id}: peer urls: {self.peer_urls}, client urls: {self.client_urls}"
 
     def remove(self) -> None:
         """Remove this member from the cluster."""
@@ -93,10 +90,7 @@ class AsyncMember:
         return self._etcd_client
 
     def __str__(self) -> str:
-        return (
-            f"Member {self.id}: peer urls: {self.peer_urls}, client "
-            f"urls: {self.client_urls}"
-        )
+        return f"Member {self.id}: peer urls: {self.peer_urls}, client urls: {self.client_urls}"
 
     async def remove(self) -> None:
         """Remove this member from the cluster."""

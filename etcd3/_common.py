@@ -4,20 +4,7 @@ building, response handling, error mapping and endpoint selection."""
 import os
 import threading
 import time
-from typing import (
-    TYPE_CHECKING,
-    Any,
-    Dict,
-    Iterable,
-    List,
-    Literal,
-    Optional,
-    Sequence,
-    Tuple,
-    Type,
-    TypedDict,
-    Union,
-)
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Literal, Optional, Sequence, Tuple, Type, TypedDict, Union
 
 import grpc
 import grpc.aio
@@ -81,13 +68,7 @@ EXCEPTIONS_BY_CODE: Dict[grpc.StatusCode, Type[exceptions.Etcd3Exception]] = {
 }
 
 #: gRPC codes after which the endpoint is marked failed.
-FAILED_EP_CODES = frozenset(
-    {
-        grpc.StatusCode.UNAVAILABLE,
-        grpc.StatusCode.DEADLINE_EXCEEDED,
-        grpc.StatusCode.INTERNAL,
-    }
-)
+FAILED_EP_CODES = frozenset({grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED, grpc.StatusCode.INTERNAL})
 
 #: Errors etcd returns for an auth token it no longer accepts, with their gRPC
 #: codes: a simple token unused for --auth-token-ttl, or a JWT past its expiry,
@@ -116,10 +97,7 @@ def is_expired_token_rpc_error(err: BaseException) -> bool:
         return False
     code = err.code() if callable(getattr(err, "code", None)) else None
     details = err.details() if callable(getattr(err, "details", None)) else None
-    return any(
-        code == expected_code and details == text
-        for expected_code, text in EXPIRED_TOKEN_ERRORS
-    )
+    return any(code == expected_code and details == text for expected_code, text in EXPIRED_TOKEN_ERRORS)
 
 
 def mapped_error(exc: grpc.RpcError) -> Optional[exceptions.Etcd3Exception]:
@@ -147,9 +125,7 @@ class Transactions:
 
 
 class KVMetadata:
-    def __init__(
-        self, keyvalue: kv_pb2.KeyValue, header: etcdrpc.ResponseHeader
-    ) -> None:
+    def __init__(self, keyvalue: kv_pb2.KeyValue, header: etcdrpc.ResponseHeader) -> None:
         self.key = keyvalue.key
         self.create_revision = keyvalue.create_revision
         self.mod_revision = keyvalue.mod_revision
@@ -248,13 +224,9 @@ class Endpoint:
         if self._aio_channel is None:
             if self.secure:
                 assert self.credentials is not None
-                self._aio_channel = grpc.aio.secure_channel(
-                    self.netloc, self.credentials, options=self._opts
-                )
+                self._aio_channel = grpc.aio.secure_channel(self.netloc, self.credentials, options=self._opts)
             else:
-                self._aio_channel = grpc.aio.insecure_channel(
-                    self.netloc, options=self._opts
-                )
+                self._aio_channel = grpc.aio.insecure_channel(self.netloc, options=self._opts)
         return self._aio_channel
 
     async def aclose(self) -> None:
@@ -297,18 +269,12 @@ class EtcdTokenCallCredentials(grpc.AuthMetadataPlugin):
     def __init__(self, access_token: str) -> None:
         self._access_token = access_token
 
-    def __call__(
-        self,
-        context: grpc.AuthMetadataContext,
-        callback: grpc.AuthMetadataPluginCallback,
-    ) -> None:
+    def __call__(self, context: grpc.AuthMetadataContext, callback: grpc.AuthMetadataPluginCallback) -> None:
         metadata = (("token", self._access_token),)
         callback(metadata, None)
 
 
-def select_endpoint(
-    endpoints: Dict[str, Endpoint], current: str, failover: bool
-) -> str:
+def select_endpoint(endpoints: Dict[str, Endpoint], current: str, failover: bool) -> str:
     """The label of the endpoint to use: the current one, unless it has failed
     and failover is on, then the first one that has not failed."""
     endpoint = endpoints[current]
@@ -350,9 +316,7 @@ def token_auth(
 
 
 def secure_creds(
-    ca_cert: PathLike,
-    cert_key: Optional[PathLike] = None,
-    cert_cert: Optional[PathLike] = None,
+    ca_cert: PathLike, cert_key: Optional[PathLike] = None, cert_cert: Optional[PathLike] = None
 ) -> grpc.ChannelCredentials:
     cert_key_file = None
     cert_cert_file = None
@@ -427,19 +391,14 @@ def build_range_request(
     }
     request_sort_target = sort_targets.get(sort_target)
     if request_sort_target is None:
-        raise ValueError(
-            'sort_target must be one of "key", "version", "create", "mod" or "value"'
-        )
+        raise ValueError('sort_target must be one of "key", "version", "create", "mod" or "value"')
     range_request.sort_target = request_sort_target
 
     return range_request
 
 
 def build_put_request(
-    key: BytesOrStr,
-    value: BytesOrStr,
-    lease: LeaseLike = None,
-    prev_kv: bool = False,
+    key: BytesOrStr, value: BytesOrStr, lease: LeaseLike = None, prev_kv: bool = False
 ) -> etcdrpc.PutRequest:
     put_request = etcdrpc.PutRequest()
     put_request.key = utils.to_bytes(key)
@@ -451,9 +410,7 @@ def build_put_request(
 
 
 def build_delete_request(
-    key: BytesOrStr,
-    range_end: Optional[BytesOrStr] = None,
-    prev_kv: bool = False,
+    key: BytesOrStr, range_end: Optional[BytesOrStr] = None, prev_kv: bool = False
 ) -> etcdrpc.DeleteRangeRequest:
     delete_request = etcdrpc.DeleteRangeRequest()
     delete_request.key = utils.to_bytes(key)
@@ -465,9 +422,7 @@ def build_delete_request(
     return delete_request
 
 
-def ops_to_requests(
-    ops: Optional[Iterable[transactions.Op]],
-) -> List[etcdrpc.RequestOp]:
+def ops_to_requests(ops: Optional[Iterable[transactions.Op]]) -> List[etcdrpc.RequestOp]:
     """
     Return a list of grpc requests.
 
@@ -507,24 +462,16 @@ def build_txn_request(
     failure: Optional[Iterable[transactions.Op]] = None,
 ) -> etcdrpc.TxnRequest:
     return etcdrpc.TxnRequest(
-        compare=[c.build_message() for c in compare],
-        success=ops_to_requests(success),
-        failure=ops_to_requests(failure),
+        compare=[c.build_message() for c in compare], success=ops_to_requests(success), failure=ops_to_requests(failure)
     )
 
 
-def txn_result(
-    txn_response: etcdrpc.TxnResponse,
-) -> Tuple[bool, List[TxnResponseItem]]:
+def txn_result(txn_response: etcdrpc.TxnResponse) -> Tuple[bool, List[TxnResponseItem]]:
     """A transaction's status and responses, as the clients return them."""
     responses: List[TxnResponseItem] = []
     for response in txn_response.responses:
         response_type = response.WhichOneof("response")
-        if response_type in [
-            "response_put",
-            "response_delete_range",
-            "response_txn",
-        ]:
+        if response_type in ["response_put", "response_delete_range", "response_txn"]:
             responses.append(response)
 
         elif response_type == "response_range":
@@ -538,9 +485,7 @@ def txn_result(
 
 
 def build_alarm_request(
-    alarm_action: Literal["get", "activate", "deactivate"],
-    member_id: int,
-    alarm_type: Literal["none", "no space"],
+    alarm_action: Literal["get", "activate", "deactivate"], member_id: int, alarm_type: Literal["none", "no space"]
 ) -> etcdrpc.AlarmRequest:
     alarm_request = etcdrpc.AlarmRequest()
 

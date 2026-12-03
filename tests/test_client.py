@@ -58,14 +58,10 @@ class TestClient(TestBase):
 
     def test_secure_channel_ca_cert_and_key_raise_exception(self):
         with pytest.raises(ValueError):
-            etcd3.client(
-                ca_cert="tests/ca.crt", cert_key="tests/client.crt", cert_cert=None
-            )
+            etcd3.client(ca_cert="tests/ca.crt", cert_key="tests/client.crt", cert_cert=None)
 
         with pytest.raises(ValueError):
-            etcd3.client(
-                ca_cert="tests/ca.crt", cert_key=None, cert_cert="tests/client.crt"
-            )
+            etcd3.client(ca_cert="tests/ca.crt", cert_key=None, cert_cert="tests/client.crt")
 
     def test_compact(self, etcd):
         # Create some data to generate revisions
@@ -93,9 +89,7 @@ class TestClient(TestBase):
         exception = self.MockedException(grpc.StatusCode.INTERNAL)
         kv_mock = mock.PropertyMock()
         kv_mock.Range.side_effect = exception
-        with mock.patch(
-            "etcd3.Etcd3Client.kvstub", new_callable=mock.PropertyMock
-        ) as property_mock:
+        with mock.patch("etcd3.Etcd3Client.kvstub", new_callable=mock.PropertyMock) as property_mock:
             property_mock.return_value = kv_mock
             with pytest.raises(etcd3.exceptions.InternalServerError):
                 etcd.get("foo")
@@ -104,9 +98,7 @@ class TestClient(TestBase):
         exception = self.MockedException(grpc.StatusCode.UNAVAILABLE)
         kv_mock = mock.PropertyMock()
         kv_mock.Range.side_effect = exception
-        with mock.patch(
-            "etcd3.Etcd3Client.kvstub", new_callable=mock.PropertyMock
-        ) as property_mock:
+        with mock.patch("etcd3.Etcd3Client.kvstub", new_callable=mock.PropertyMock) as property_mock:
             property_mock.return_value = kv_mock
             with pytest.raises(etcd3.exceptions.ConnectionFailedError):
                 etcd.get("foo")
@@ -120,9 +112,7 @@ class TestClient(TestBase):
         exception = self.MockedException(grpc.StatusCode.DEADLINE_EXCEEDED)
         kv_mock = mock.PropertyMock()
         kv_mock.Range.side_effect = exception
-        with mock.patch(
-            "etcd3.Etcd3Client.kvstub", new_callable=mock.PropertyMock
-        ) as property_mock:
+        with mock.patch("etcd3.Etcd3Client.kvstub", new_callable=mock.PropertyMock) as property_mock:
             property_mock.return_value = kv_mock
             with pytest.raises(etcd3.exceptions.ConnectionTimeoutError):
                 etcd.get("foo")
@@ -133,9 +123,7 @@ class TestClient(TestBase):
         exception = self.MockedException(grpc.StatusCode.UNAVAILABLE)
         kv_mock = mock.PropertyMock()
         kv_mock.Range.side_effect = exception
-        with mock.patch(
-            "etcd3.Etcd3Client.kvstub", new_callable=mock.PropertyMock
-        ) as property_mock:
+        with mock.patch("etcd3.Etcd3Client.kvstub", new_callable=mock.PropertyMock) as property_mock:
             property_mock.return_value = kv_mock
             with pytest.raises(etcd3.exceptions.ConnectionFailedError):
                 etcd.get("foo")
@@ -149,9 +137,7 @@ class TestClient(TestBase):
         exception = self.MockedException(grpc.StatusCode.DATA_LOSS)
         kv_mock = mock.PropertyMock()
         kv_mock.Range.side_effect = exception
-        with mock.patch(
-            "etcd3.Etcd3Client.kvstub", new_callable=mock.PropertyMock
-        ) as property_mock:
+        with mock.patch("etcd3.Etcd3Client.kvstub", new_callable=mock.PropertyMock) as property_mock:
             property_mock.return_value = kv_mock
             with pytest.raises(grpc.RpcError):
                 etcd.get("foo")
@@ -170,9 +156,7 @@ class TestClient(TestBase):
     @pytest.mark.integration
     def test_grpc_options(self):
         # gRPC channel options are a sequence of (key, value) pairs
-        with new_client(
-            grpc_options=[("grpc.max_receive_message_length", 64 * 1024 * 1024)]
-        ) as client:
+        with new_client(grpc_options=[("grpc.max_receive_message_length", 64 * 1024 * 1024)]) as client:
             client.put("/doot/opts", "v")
             assert client.get("/doot/opts")[0] == b"v"
             client.delete("/doot/opts")
@@ -215,9 +199,7 @@ class TestEndpoint:
 class TestExceptions:
     def test_messages(self):
         assert str(etcd3.exceptions.ConnectionFailedError()) == "etcd connection failed"
-        assert (
-            str(etcd3.exceptions.ConnectionTimeoutError()) == "etcd connection timeout"
-        )
+        assert str(etcd3.exceptions.ConnectionTimeoutError()) == "etcd connection timeout"
         err = etcd3.exceptions.RevisionCompactedError(42)
         assert err.compacted_revision == 42
 
@@ -257,10 +239,7 @@ class TestTokenRenewal:
     def test_unary_call_is_retried_with_a_new_token(self):
         client = self._client()
         response = etcdrpc.PutResponse()
-        client._stubs["kvstub"].Put.side_effect = [
-            self.RpcError(*self.EXPIRED),
-            response,
-        ]
+        client._stubs["kvstub"].Put.side_effect = [self.RpcError(*self.EXPIRED), response]
 
         assert client.put("/k", "v") is response
         client._authenticate.assert_called_once_with()
@@ -311,16 +290,11 @@ class TestTokenRenewalSafety:
     def test_retried_transaction_keeps_its_compares(self):
         client = self._client()
         txn = client._stubs["kvstub"].Txn
-        txn.side_effect = [
-            self.RpcError(*self.EXPIRED),
-            etcdrpc.TxnResponse(succeeded=False),
-        ]
+        txn.side_effect = [self.RpcError(*self.EXPIRED), etcdrpc.TxnResponse(succeeded=False)]
         # A generator is consumed by building the request once.
         compares = (c for c in [client.transactions.value("/k") == "expected"])
 
-        succeeded, _ = client.transaction(
-            compare=compares, success=[client.transactions.put("/k", "v")], failure=[]
-        )
+        succeeded, _ = client.transaction(compare=compares, success=[client.transactions.put("/k", "v")], failure=[])
 
         assert succeeded is False
         first, second = (call.args[0] for call in txn.call_args_list)
@@ -331,10 +305,7 @@ class TestTokenRenewalSafety:
         client = self._client()
         response = etcdrpc.PutResponse()
         client._stubs["kvstub"].Put.side_effect = [
-            self.RpcError(
-                grpc.StatusCode.INVALID_ARGUMENT,
-                "etcdserver: revision of auth store is old",
-            ),
+            self.RpcError(grpc.StatusCode.INVALID_ARGUMENT, "etcdserver: revision of auth store is old"),
             response,
         ]
 
@@ -364,10 +335,7 @@ class TestTokenRenewalSafety:
 
         client.get_watcher = slow_get_watcher
         seen = []
-        threads = [
-            threading.Thread(target=lambda: seen.append(client.watcher))
-            for _ in range(8)
-        ]
+        threads = [threading.Thread(target=lambda: seen.append(client.watcher)) for _ in range(8)]
         for thread in threads:
             thread.start()
         for thread in threads:
@@ -379,9 +347,7 @@ class TestTokenRenewalSafety:
 
 class TestAllEndpointsFailed:
     def _client(self):
-        endpoints = [
-            etcd3.Endpoint("127.0.0.1", port, secure=False) for port in (1, 2, 3)
-        ]
+        endpoints = [etcd3.Endpoint("127.0.0.1", port, secure=False) for port in (1, 2, 3)]
         return etcd3.MultiEndpointEtcd3Client(endpoints=endpoints, failover=True)
 
     def test_uses_the_endpoint_that_failed_the_longest_ago(self):
@@ -427,19 +393,14 @@ class TestAllEndpointsFailed:
 class TestErrorDetails:
     def test_grpc_details_are_kept(self):
         client = etcd3.client(host="127.0.0.1", port=1)
-        error = TestTokenRenewal.RpcError(
-            grpc.StatusCode.UNAVAILABLE, "failed to connect: connection refused"
-        )
+        error = TestTokenRenewal.RpcError(grpc.StatusCode.UNAVAILABLE, "failed to connect: connection refused")
         client._stubs["kvstub"] = mock.Mock()
         client._stubs["kvstub"].Range.side_effect = error
 
         with pytest.raises(etcd3.exceptions.ConnectionFailedError) as info:
             client.get("/k")
 
-        assert (
-            str(info.value) == "etcd connection failed: failed to connect: "
-            "connection refused"
-        )
+        assert str(info.value) == "etcd connection failed: failed to connect: connection refused"
         assert info.value.__cause__ is error
 
 
@@ -464,9 +425,7 @@ class _ProxyLikeKeepAliveCall:
 
     def __next__(self):
         if self.closed.wait(0.2):
-            raise TestTokenRenewal.RpcError(
-                grpc.StatusCode.CANCELLED, "context canceled"
-            )
+            raise TestTokenRenewal.RpcError(grpc.StatusCode.CANCELLED, "context canceled")
         return etcdrpc.LeaseKeepAliveResponse(ID=self.request.ID, TTL=30)
 
     def cancel(self):
@@ -505,9 +464,7 @@ class TestEndpointSelection:
         client = self._client()
         a, b = client.endpoints.values()
 
-        client._on_watch_stream_error(
-            TestTokenRenewal.RpcError(grpc.StatusCode.UNAVAILABLE, "")
-        )
+        client._on_watch_stream_error(TestTokenRenewal.RpcError(grpc.StatusCode.UNAVAILABLE, ""))
 
         assert a.is_failed()
         assert client._select_endpoint() is b

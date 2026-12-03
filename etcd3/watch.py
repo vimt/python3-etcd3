@@ -297,12 +297,7 @@ class _Future:
 class _Watch:
     """A watch the caller holds, kept across stream reconnects."""
 
-    def __init__(
-        self,
-        watch_id: int,
-        request: etcdrpc.WatchCreateRequest,
-        callback: WatchCallback,
-    ) -> None:
+    def __init__(self, watch_id: int, request: etcdrpc.WatchCreateRequest, callback: WatchCallback) -> None:
         self.id = watch_id
         self.request = request
         self.callback = callback
@@ -453,11 +448,7 @@ class _WatchState:
             self._open_stream()
 
     def on_idle(self, future: _Answer) -> None:
-        busy = (
-            self._watches
-            or self._waiting
-            or any(not create.abandoned for create in self._sent)
-        )
+        busy = self._watches or self._waiting or any(not create.abandoned for create in self._sent)
         future.set(value=not busy)
 
     # Events from streams, the timer and the token renewal.
@@ -476,9 +467,7 @@ class _WatchState:
             return
 
         if rs.compact_revision != 0:
-            self._dispatch(
-                watch, exceptions.RevisionCompactedError(rs.compact_revision)
-            )
+            self._dispatch(watch, exceptions.RevisionCompactedError(rs.compact_revision))
             self._drop(watch)
             return
 
@@ -619,19 +608,10 @@ class _WatchState:
             # Nothing to resume: the next create opens a stream.
             return
         reconnect = self._settings.reconnect
-        if (
-            reconnect
-            and err is not None
-            and is_expired_token_rpc_error(err)
-            and self._start_renew(err)
-        ):
+        if reconnect and err is not None and is_expired_token_rpc_error(err) and self._start_renew(err):
             return
         if reconnect and self._is_transient(err):
-            _log.warning(
-                "etcd watch stream ended (%s), reconnecting in %.1fs",
-                _describe(err),
-                self._backoff,
-            )
+            _log.warning("etcd watch stream ended (%s), reconnecting in %.1fs", _describe(err), self._backoff)
             self.reconnect_at = time.monotonic() + self._backoff
             self._backoff = min(self._backoff * 2, self._settings.max_backoff)
             return
@@ -712,9 +692,7 @@ class _WatchState:
         self._renewing = None
         for create in self._waiting:
             if create.future is not None:
-                create.future.set(
-                    err=err or exceptions.WatchCanceledError("watcher closed")
-                )
+                create.future.set(err=err or exceptions.WatchCanceledError("watcher closed"))
         self._waiting = []
         watches, self._watches = list(self._watches.values()), {}
         for watch in watches:
@@ -728,9 +706,7 @@ class _Dispatcher:
         self._cancelled_ids = cancelled_ids
         # Unbounded, as in the Go client: bounding it would mean dropping
         # responses or stalling every watch of the stream on a slow callback.
-        self._queue: queue.Queue[Optional[Tuple[_Watch, WatchCallbackArg]]] = (
-            queue.Queue()
-        )
+        self._queue: queue.Queue[Optional[Tuple[_Watch, WatchCallbackArg]]] = queue.Queue()
         threading.Thread(target=self._run, name=name, daemon=True).start()
 
     def dispatch(self, watch: _Watch, arg: WatchCallbackArg) -> None:
@@ -755,9 +731,7 @@ class _Dispatcher:
 class _ThreadStream:
     """A watch stream fed from a queue, read by its own thread."""
 
-    def __init__(
-        self, call: Any, requests: "queue.Queue[Optional[etcdrpc.WatchRequest]]"
-    ) -> None:
+    def __init__(self, call: Any, requests: "queue.Queue[Optional[etcdrpc.WatchRequest]]") -> None:
         self.call = call
         self.requests = requests
 
@@ -787,9 +761,7 @@ class _WatchLoop(threading.Thread):
         self._w = watcher
         # A SimpleQueue: Watcher.cancel() posts from GC finalizers too.
         self._events: queue.SimpleQueue[Tuple[Any, ...]] = queue.SimpleQueue()
-        self._dispatcher = _Dispatcher(
-            f"etcd3_watch_callbacks_{id(self):x}", watcher._cancelled_ids
-        )
+        self._dispatcher = _Dispatcher(f"etcd3_watch_callbacks_{id(self):x}", watcher._cancelled_ids)
         # Reader threads of the streams, joined on shutdown.
         self._readers: List[threading.Thread] = []
         self._state = _WatchState(self, watcher)
@@ -822,11 +794,7 @@ class _WatchLoop(threading.Thread):
     def open_stream(self, generation: int) -> _ThreadStream:
         requests: queue.Queue[Optional[etcdrpc.WatchRequest]] = queue.Queue()
         stub, credentials, metadata = self._stream_args()
-        call = stub.Watch(
-            _new_request_iter(requests),
-            credentials=credentials,
-            metadata=metadata,
-        )
+        call = stub.Watch(_new_request_iter(requests), credentials=credentials, metadata=metadata)
         reader = threading.Thread(
             target=self._read_stream,
             args=(generation, call),
@@ -882,16 +850,12 @@ class _WatchLoop(threading.Thread):
 
 
 class WatchResponse:
-    def __init__(
-        self, header: etcdrpc.ResponseHeader, events: List[events.Event]
-    ) -> None:
+    def __init__(self, header: etcdrpc.ResponseHeader, events: List[events.Event]) -> None:
         self.header = header
         self.events = events
 
 
-def _new_request_iter(
-    _request_queue: "queue.Queue[Optional[etcdrpc.WatchRequest]]",
-) -> Iterator[etcdrpc.WatchRequest]:
+def _new_request_iter(_request_queue: "queue.Queue[Optional[etcdrpc.WatchRequest]]") -> Iterator[etcdrpc.WatchRequest]:
     while True:
         rq = _request_queue.get()
         if rq is None:

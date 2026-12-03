@@ -15,12 +15,7 @@ class Lease:
     :ivar ttl: time to live for this lease
     """
 
-    def __init__(
-        self,
-        lease_id: int,
-        ttl: int,
-        etcd_client: Optional["MultiEndpointEtcd3Client"] = None,
-    ) -> None:
+    def __init__(self, lease_id: int, ttl: int, etcd_client: Optional["MultiEndpointEtcd3Client"] = None) -> None:
         self.id = lease_id
         self.ttl = ttl
 
@@ -66,12 +61,7 @@ class AsyncLease:
     :ivar ttl: time to live for this lease
     """
 
-    def __init__(
-        self,
-        lease_id: int,
-        ttl: int,
-        etcd_client: Optional["AsyncMultiEndpointEtcd3Client"] = None,
-    ) -> None:
+    def __init__(self, lease_id: int, ttl: int, etcd_client: Optional["AsyncMultiEndpointEtcd3Client"] = None) -> None:
         self.id = lease_id
         self.ttl = ttl
 

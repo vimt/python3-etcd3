@@ -117,9 +117,7 @@ def add_KVServicer_to_server(servicer, server):
             response_serializer=rpc__pb2.CompactionResponse.SerializeToString,
         ),
     }
-    generic_handler = grpc.method_handlers_generic_handler(
-        "etcdserverpb.KV", rpc_method_handlers
-    )
+    generic_handler = grpc.method_handlers_generic_handler("etcdserverpb.KV", rpc_method_handlers)
     server.add_generic_rpc_handlers((generic_handler,))
 
 
@@ -333,9 +331,7 @@ def add_WatchServicer_to_server(servicer, server):
             response_serializer=rpc__pb2.WatchResponse.SerializeToString,
         ),
     }
-    generic_handler = grpc.method_handlers_generic_handler(
-        "etcdserverpb.Watch", rpc_method_handlers
-    )
+    generic_handler = grpc.method_handlers_generic_handler("etcdserverpb.Watch", rpc_method_handlers)
     server.add_generic_rpc_handlers((generic_handler,))
 
 
@@ -489,9 +485,7 @@ def add_LeaseServicer_to_server(servicer, server):
             response_serializer=rpc__pb2.LeaseTimeToLiveResponse.SerializeToString,
         ),
     }
-    generic_handler = grpc.method_handlers_generic_handler(
-        "etcdserverpb.Lease", rpc_method_handlers
-    )
+    generic_handler = grpc.method_handlers_generic_handler("etcdserverpb.Lease", rpc_method_handlers)
     server.add_generic_rpc_handlers((generic_handler,))
 
 
@@ -698,9 +692,7 @@ def add_ClusterServicer_to_server(servicer, server):
             response_serializer=rpc__pb2.MemberListResponse.SerializeToString,
         ),
     }
-    generic_handler = grpc.method_handlers_generic_handler(
-        "etcdserverpb.Cluster", rpc_method_handlers
-    )
+    generic_handler = grpc.method_handlers_generic_handler("etcdserverpb.Cluster", rpc_method_handlers)
     server.add_generic_rpc_handlers((generic_handler,))
 
 
@@ -958,9 +950,7 @@ def add_MaintenanceServicer_to_server(servicer, server):
             response_serializer=rpc__pb2.MoveLeaderResponse.SerializeToString,
         ),
     }
-    generic_handler = grpc.method_handlers_generic_handler(
-        "etcdserverpb.Maintenance", rpc_method_handlers
-    )
+    generic_handler = grpc.method_handlers_generic_handler("etcdserverpb.Maintenance", rpc_method_handlers)
     server.add_generic_rpc_handlers((generic_handler,))
 
 
@@ -1446,9 +1436,7 @@ def add_AuthServicer_to_server(servicer, server):
             response_serializer=rpc__pb2.AuthRoleRevokePermissionResponse.SerializeToString,
         ),
     }
-    generic_handler = grpc.method_handlers_generic_handler(
-        "etcdserverpb.Auth", rpc_method_handlers
-    )
+    generic_handler = grpc.method_handlers_generic_handler("etcdserverpb.Auth", rpc_method_handlers)
     server.add_generic_rpc_handlers((generic_handler,))
 
 

@@ -28,9 +28,7 @@ def auth_enabled():
             yield
         finally:
             # Always restore an auth-less cluster, or every later test fails.
-            token = auth.Authenticate(
-                etcdrpc.AuthenticateRequest(name=USER, password=PASSWORD)
-            ).token
+            token = auth.Authenticate(etcdrpc.AuthenticateRequest(name=USER, password=PASSWORD)).token
             auth.AuthDisable(etcdrpc.AuthDisableRequest(), metadata=(("token", token),))
             auth.UserDelete(etcdrpc.AuthUserDeleteRequest(name=USER))
             auth.RoleDelete(etcdrpc.AuthRoleDeleteRequest(role="root"))
@@ -87,13 +85,9 @@ class TestAuth:
         with new_client(user=USER, password=PASSWORD) as client:
             client.put("/doot/auth-txn", "original")
             client.metadata = (("token", "expired"),)
-            compares = (
-                c for c in [client.transactions.value("/doot/auth-txn") == "other"]
-            )
+            compares = (c for c in [client.transactions.value("/doot/auth-txn") == "other"])
             succeeded, _ = client.transaction(
-                compare=compares,
-                success=[client.transactions.put("/doot/auth-txn", "overwritten")],
-                failure=[],
+                compare=compares, success=[client.transactions.put("/doot/auth-txn", "overwritten")], failure=[]
             )
             assert succeeded is False
             assert client.get("/doot/auth-txn")[0] == b"original"

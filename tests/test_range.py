@@ -42,9 +42,7 @@ class TestRangeOperations(TestBase):
         from tests.conftest import _out_quorum
 
         with _out_quorum():
-            values = list(
-                etcd.get_prefix("/doot/range", keys_only=True, serializable=True)
-            )
+            values = list(etcd.get_prefix("/doot/range", keys_only=True, serializable=True))
 
         assert len(values) == 20
 
@@ -124,9 +122,7 @@ class TestRangeOperations(TestBase):
             resp = etcd.put(f"/doot/revision{i}", "i am in all")
             revisions.append(resp.header.revision)
         for i, revision in enumerate(revisions):
-            resp = etcd.get_prefix_response(
-                key_prefix="/doot/revision", revision=revision
-            )
+            resp = etcd.get_prefix_response(key_prefix="/doot/revision", revision=revision)
             assert resp.count == min(len(revisions), i + 1)
 
     def test_get_min_mod_revision(self, etcd):
@@ -163,10 +159,7 @@ class TestRangeOperations(TestBase):
 
         assert keys(min_create_revision=create_b) == [b"/doot/b"]
         assert keys(max_create_revision=create_a) == [b"/doot/a"]
-        assert keys(min_create_revision=create_a, max_create_revision=create_b) == [
-            b"/doot/a",
-            b"/doot/b",
-        ]
+        assert keys(min_create_revision=create_a, max_create_revision=create_b) == [b"/doot/a", b"/doot/b"]
 
     def test_sort_order(self, etcd):
         def remove_prefix(string, prefix):

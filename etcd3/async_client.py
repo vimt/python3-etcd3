@@ -63,9 +63,7 @@ def _handle_errors(payload: _F) -> _F:
     """Turn gRPC errors raised by a client method into etcd3 exceptions."""
 
     @functools.wraps(payload)
-    async def handler(
-        self: "AsyncMultiEndpointEtcd3Client", *args: Any, **kwargs: Any
-    ) -> Any:
+    async def handler(self: "AsyncMultiEndpointEtcd3Client", *args: Any, **kwargs: Any) -> Any:
         try:
             return await payload(self, *args, **kwargs)
         except grpc.RpcError as exc:
@@ -78,9 +76,7 @@ def _handle_generator_errors(payload: _F) -> _F:
     """Like _handle_errors, for async generator methods."""
 
     @functools.wraps(payload)
-    async def handler(
-        self: "AsyncMultiEndpointEtcd3Client", *args: Any, **kwargs: Any
-    ) -> Any:
+    async def handler(self: "AsyncMultiEndpointEtcd3Client", *args: Any, **kwargs: Any) -> Any:
         try:
             async for item in payload(self, *args, **kwargs):
                 yield item
@@ -132,10 +128,7 @@ class AsyncMultiEndpointEtcd3Client:
         self.call_credentials: Optional[grpc.CallCredentials] = None
         cred_params = [c is not None for c in (user, password)]
         if any(cred_params) and not all(cred_params):
-            raise Exception(
-                "if using authentication credentials both user and password "
-                "must be specified."
-            )
+            raise Exception("if using authentication credentials both user and password must be specified.")
         self._user = user
         self._password = password
 
@@ -143,13 +136,9 @@ class AsyncMultiEndpointEtcd3Client:
 
     async def _authenticate(self) -> None:
         """Get a new auth token for the configured user."""
-        auth_request = etcdrpc.AuthenticateRequest(
-            name=cast(str, self._user), password=cast(str, self._password)
-        )
+        auth_request = etcdrpc.AuthenticateRequest(name=cast(str, self._user), password=cast(str, self._password))
         resp = await self.authstub.Authenticate(auth_request, timeout=self.timeout)
-        self.metadata, self.call_credentials = _common.token_auth(
-            resp.token, self.endpoints.values()
-        )
+        self.metadata, self.call_credentials = _common.token_auth(resp.token, self.endpoints.values())
 
     async def _ensure_token(self) -> None:
         """Authenticate first, if the client has credentials but no token."""
@@ -180,20 +169,12 @@ class AsyncMultiEndpointEtcd3Client:
         await self._ensure_token()
         try:
             return await method(
-                request,
-                timeout=self.timeout,
-                credentials=self.call_credentials,
-                metadata=self.metadata,
+                request, timeout=self.timeout, credentials=self.call_credentials, metadata=self.metadata
             )
         except grpc.RpcError as exc:
             if not await self._renew_expired_token(exc):
                 raise
-        return await method(
-            request,
-            timeout=self.timeout,
-            credentials=self.call_credentials,
-            metadata=self.metadata,
-        )
+        return await method(request, timeout=self.timeout, credentials=self.call_credentials, metadata=self.metadata)
 
     # The generated stubs are typed for sync channels: on a grpc.aio channel
     # their calls return awaitables, so they are typed Any here.
@@ -249,9 +230,7 @@ class AsyncMultiEndpointEtcd3Client:
 
     def _select_endpoint(self) -> Endpoint:
         """The endpoint to use (see _common.select_endpoint)."""
-        label = _common.select_endpoint(
-            self.endpoints, self._current_endpoint_label, self.failover
-        )
+        label = _common.select_endpoint(self.endpoints, self._current_endpoint_label, self.failover)
         self._current_endpoint_label = label
         return self.endpoints[label]
 
@@ -268,9 +247,7 @@ class AsyncMultiEndpointEtcd3Client:
 
     @staticmethod
     def get_secure_creds(
-        ca_cert: PathLike,
-        cert_key: Optional[PathLike] = None,
-        cert_cert: Optional[PathLike] = None,
+        ca_cert: PathLike, cert_key: Optional[PathLike] = None, cert_cert: Optional[PathLike] = None
     ) -> grpc.ChannelCredentials:
         return _common.secure_creds(ca_cert, cert_key, cert_cert)
 
@@ -285,14 +262,10 @@ class AsyncMultiEndpointEtcd3Client:
         raise mapped from exc
 
     @_handle_errors
-    async def get_response(
-        self, key: BytesOrStr, **kwargs: "Unpack[RangeOptions]"
-    ) -> etcdrpc.RangeResponse:
+    async def get_response(self, key: BytesOrStr, **kwargs: "Unpack[RangeOptions]") -> etcdrpc.RangeResponse:
         """Get the value of a key from etcd."""
         range_request = _common.build_range_request(key, **kwargs)
-        return cast(
-            etcdrpc.RangeResponse, await self._call(self.kvstub.Range, range_request)
-        )
+        return cast(etcdrpc.RangeResponse, await self._call(self.kvstub.Range, range_request))
 
     async def get(
         self, key: BytesOrStr, **kwargs: "Unpack[RangeOptions]"
@@ -319,13 +292,9 @@ class AsyncMultiEndpointEtcd3Client:
             raise TypeError("Don't use key or range_end with prefix")
 
         range_request = _common.build_range_request(
-            key=key_prefix,
-            range_end=utils.prefix_range_end(utils.to_bytes(key_prefix)),
-            **kwargs,
+            key=key_prefix, range_end=utils.prefix_range_end(utils.to_bytes(key_prefix)), **kwargs
         )
-        return cast(
-            etcdrpc.RangeResponse, await self._call(self.kvstub.Range, range_request)
-        )
+        return cast(etcdrpc.RangeResponse, await self._call(self.kvstub.Range, range_request))
 
     async def get_prefix(
         self, key_prefix: BytesOrStr, **kwargs: "Unpack[RangeOptions]"
@@ -352,21 +321,12 @@ class AsyncMultiEndpointEtcd3Client:
     ) -> etcdrpc.RangeResponse:
         """Get a range of keys."""
         range_request = _common.build_range_request(
-            key=range_start,
-            range_end=range_end,
-            sort_order=sort_order,
-            sort_target=sort_target,
-            **kwargs,
+            key=range_start, range_end=range_end, sort_order=sort_order, sort_target=sort_target, **kwargs
         )
-        return cast(
-            etcdrpc.RangeResponse, await self._call(self.kvstub.Range, range_request)
-        )
+        return cast(etcdrpc.RangeResponse, await self._call(self.kvstub.Range, range_request))
 
     async def get_range(
-        self,
-        range_start: BytesOrStr,
-        range_end: BytesOrStr,
-        **kwargs: "Unpack[RangeOptions]",
+        self, range_start: BytesOrStr, range_end: BytesOrStr, **kwargs: "Unpack[RangeOptions]"
     ) -> AsyncIterator[Tuple[bytes, KVMetadata]]:
         """
         Get a range of keys: ``async for value, metadata in ...``.
@@ -380,26 +340,15 @@ class AsyncMultiEndpointEtcd3Client:
 
     @_handle_errors
     async def get_all_response(
-        self,
-        sort_order: SortOrder = None,
-        sort_target: SortTarget = "key",
-        keys_only: bool = False,
+        self, sort_order: SortOrder = None, sort_target: SortTarget = "key", keys_only: bool = False
     ) -> etcdrpc.RangeResponse:
         """Get all keys currently stored in etcd."""
         range_request = _common.build_range_request(
-            key=b"\0",
-            range_end=b"\0",
-            sort_order=sort_order,
-            sort_target=sort_target,
-            keys_only=keys_only,
+            key=b"\0", range_end=b"\0", sort_order=sort_order, sort_target=sort_target, keys_only=keys_only
         )
-        return cast(
-            etcdrpc.RangeResponse, await self._call(self.kvstub.Range, range_request)
-        )
+        return cast(etcdrpc.RangeResponse, await self._call(self.kvstub.Range, range_request))
 
-    async def get_all(
-        self, **kwargs: "Unpack[GetAllOptions]"
-    ) -> AsyncIterator[Tuple[bytes, KVMetadata]]:
+    async def get_all(self, **kwargs: "Unpack[GetAllOptions]") -> AsyncIterator[Tuple[bytes, KVMetadata]]:
         """
         Get all keys currently stored in etcd: ``async for value, metadata
         in ...``.
@@ -412,11 +361,7 @@ class AsyncMultiEndpointEtcd3Client:
 
     @_handle_errors
     async def put(
-        self,
-        key: BytesOrStr,
-        value: BytesOrStr,
-        lease: LeaseLike = None,
-        prev_kv: bool = False,
+        self, key: BytesOrStr, value: BytesOrStr, lease: LeaseLike = None, prev_kv: bool = False
     ) -> etcdrpc.PutResponse:
         """
         Save a value to etcd.
@@ -428,15 +373,11 @@ class AsyncMultiEndpointEtcd3Client:
         :param prev_kv: return the previous key-value pair
         :returns: a response containing a header and the prev_kv
         """
-        put_request = _common.build_put_request(
-            key, value, lease=lease, prev_kv=prev_kv
-        )
+        put_request = _common.build_put_request(key, value, lease=lease, prev_kv=prev_kv)
         return cast(etcdrpc.PutResponse, await self._call(self.kvstub.Put, put_request))
 
     @_handle_errors
-    async def put_if_not_exists(
-        self, key: BytesOrStr, value: BytesOrStr, lease: LeaseLike = None
-    ) -> bool:
+    async def put_if_not_exists(self, key: BytesOrStr, value: BytesOrStr, lease: LeaseLike = None) -> bool:
         """
         Atomically puts a value only if the key previously had no value.
 
@@ -450,9 +391,7 @@ class AsyncMultiEndpointEtcd3Client:
         return status
 
     @_handle_errors
-    async def replace(
-        self, key: BytesOrStr, initial_value: BytesOrStr, new_value: BytesOrStr
-    ) -> bool:
+    async def replace(self, key: BytesOrStr, initial_value: BytesOrStr, new_value: BytesOrStr) -> bool:
         """
         Atomically replace the value of a key with a new value, if it still
         has `initial_value`.
@@ -467,12 +406,7 @@ class AsyncMultiEndpointEtcd3Client:
         return status
 
     @overload
-    async def delete(
-        self,
-        key: BytesOrStr,
-        prev_kv: bool = ...,
-        return_response: Literal[False] = ...,
-    ) -> bool: ...
+    async def delete(self, key: BytesOrStr, prev_kv: bool = ..., return_response: Literal[False] = ...) -> bool: ...
 
     @overload
     async def delete(
@@ -498,10 +432,7 @@ class AsyncMultiEndpointEtcd3Client:
                   is False, else the response
         """
         delete_request = _common.build_delete_request(key, prev_kv=prev_kv)
-        delete_response = cast(
-            etcdrpc.DeleteRangeResponse,
-            await self._call(self.kvstub.DeleteRange, delete_request),
-        )
+        delete_response = cast(etcdrpc.DeleteRangeResponse, await self._call(self.kvstub.DeleteRange, delete_request))
         if return_response:
             return delete_response
         return delete_response.deleted >= 1
@@ -509,13 +440,8 @@ class AsyncMultiEndpointEtcd3Client:
     @_handle_errors
     async def delete_prefix(self, prefix: BytesOrStr) -> etcdrpc.DeleteRangeResponse:
         """Delete a range of keys with a prefix in etcd."""
-        delete_request = _common.build_delete_request(
-            prefix, range_end=utils.prefix_range_end(utils.to_bytes(prefix))
-        )
-        return cast(
-            etcdrpc.DeleteRangeResponse,
-            await self._call(self.kvstub.DeleteRange, delete_request),
-        )
+        delete_request = _common.build_delete_request(prefix, range_end=utils.prefix_range_end(utils.to_bytes(prefix)))
+        return cast(etcdrpc.DeleteRangeResponse, await self._call(self.kvstub.DeleteRange, delete_request))
 
     @_handle_errors
     async def status(self) -> Status:
@@ -530,11 +456,7 @@ class AsyncMultiEndpointEtcd3Client:
                 break
 
         return Status(
-            status_response.version,
-            status_response.dbSize,
-            leader,
-            status_response.raftIndex,
-            status_response.raftTerm,
+            status_response.version, status_response.dbSize, leader, status_response.raftIndex, status_response.raftTerm
         )
 
     @_handle_errors
@@ -569,14 +491,8 @@ class AsyncMultiEndpointEtcd3Client:
         :rtype: :class:`.AsyncLease`
         """
         lease_grant_request = etcdrpc.LeaseGrantRequest(TTL=ttl, ID=lease_id)
-        lease_grant_response = await self._call(
-            self.leasestub.LeaseGrant, lease_grant_request
-        )
-        return AsyncLease(
-            lease_id=lease_grant_response.ID,
-            ttl=lease_grant_response.TTL,
-            etcd_client=self,
-        )
+        lease_grant_response = await self._call(self.leasestub.LeaseGrant, lease_grant_request)
+        return AsyncLease(lease_id=lease_grant_response.ID, ttl=lease_grant_response.TTL, etcd_client=self)
 
     @_handle_errors
     async def revoke_lease(self, lease_id: int) -> None:
@@ -589,9 +505,7 @@ class AsyncMultiEndpointEtcd3Client:
         await self._call(self.leasestub.LeaseRevoke, lease_revoke_request)
 
     @_handle_generator_errors
-    async def refresh_lease(
-        self, lease_id: int
-    ) -> AsyncIterator[etcdrpc.LeaseKeepAliveResponse]:
+    async def refresh_lease(self, lease_id: int) -> AsyncIterator[etcdrpc.LeaseKeepAliveResponse]:
         """Send one keep-alive for a lease: ``async for response in ...``."""
         keep_alive_request = etcdrpc.LeaseKeepAliveRequest(ID=lease_id)
         response = await self._keep_alive_once(keep_alive_request)
@@ -609,9 +523,7 @@ class AsyncMultiEndpointEtcd3Client:
         """
         await self._ensure_token()
         call = self.leasestub.LeaseKeepAlive(
-            timeout=self.timeout,
-            credentials=self.call_credentials,
-            metadata=self.metadata,
+            timeout=self.timeout, credentials=self.call_credentials, metadata=self.metadata
         )
         try:
             await call.write(request)
@@ -625,10 +537,7 @@ class AsyncMultiEndpointEtcd3Client:
     @_handle_errors
     async def get_lease_info(self, lease_id: int) -> etcdrpc.LeaseTimeToLiveResponse:
         ttl_request = etcdrpc.LeaseTimeToLiveRequest(ID=lease_id, keys=True)
-        return cast(
-            etcdrpc.LeaseTimeToLiveResponse,
-            await self._call(self.leasestub.LeaseTimeToLive, ttl_request),
-        )
+        return cast(etcdrpc.LeaseTimeToLiveResponse, await self._call(self.leasestub.LeaseTimeToLive, ttl_request))
 
     @_handle_errors
     async def add_member(self, urls: List[str]) -> AsyncMember:
@@ -639,17 +548,9 @@ class AsyncMultiEndpointEtcd3Client:
         :rtype: :class:`.AsyncMember`
         """
         member_add_request = etcdrpc.MemberAddRequest(peerURLs=urls)
-        member_add_response = await self._call(
-            self.clusterstub.MemberAdd, member_add_request
-        )
+        member_add_response = await self._call(self.clusterstub.MemberAdd, member_add_request)
         member = member_add_response.member
-        return AsyncMember(
-            member.ID,
-            member.name,
-            list(member.peerURLs),
-            list(member.clientURLs),
-            etcd_client=self,
-        )
+        return AsyncMember(member.ID, member.name, list(member.peerURLs), list(member.clientURLs), etcd_client=self)
 
     @_handle_errors
     async def remove_member(self, member_id: int) -> None:
@@ -670,9 +571,7 @@ class AsyncMultiEndpointEtcd3Client:
         :param peer_urls: new list of peer urls the member will use to
                           communicate with the cluster
         """
-        member_update_request = etcdrpc.MemberUpdateRequest(
-            ID=member_id, peerURLs=peer_urls
-        )
+        member_update_request = etcdrpc.MemberUpdateRequest(ID=member_id, peerURLs=peer_urls)
         await self._call(self.clusterstub.MemberUpdate, member_update_request)
 
     @property
@@ -685,17 +584,9 @@ class AsyncMultiEndpointEtcd3Client:
     @_handle_generator_errors
     async def _members(self) -> AsyncIterator[AsyncMember]:
         member_list_request = etcdrpc.MemberListRequest()
-        member_list_response = await self._call(
-            self.clusterstub.MemberList, member_list_request
-        )
+        member_list_response = await self._call(self.clusterstub.MemberList, member_list_request)
         for member in member_list_response.members:
-            yield AsyncMember(
-                member.ID,
-                member.name,
-                list(member.peerURLs),
-                list(member.clientURLs),
-                etcd_client=self,
-            )
+            yield AsyncMember(member.ID, member.name, list(member.peerURLs), list(member.clientURLs), etcd_client=self)
 
     @_handle_errors
     async def compact(self, revision: int, physical: bool = False) -> None:
@@ -705,9 +596,7 @@ class AsyncMultiEndpointEtcd3Client:
         :param revision: revision for the compaction operation
         :param physical: wait until the compaction is physically applied
         """
-        compact_request = etcdrpc.CompactionRequest(
-            revision=revision, physical=physical
-        )
+        compact_request = etcdrpc.CompactionRequest(revision=revision, physical=physical)
         await self._call(self.kvstub.Compact, compact_request)
 
     @_handle_errors
@@ -771,10 +660,7 @@ class AsyncMultiEndpointEtcd3Client:
         await self._ensure_token()
         snapshot_request = etcdrpc.SnapshotRequest()
         call = self.maintenancestub.Snapshot(
-            snapshot_request,
-            timeout=self.timeout,
-            credentials=self.call_credentials,
-            metadata=self.metadata,
+            snapshot_request, timeout=self.timeout, credentials=self.call_credentials, metadata=self.metadata
         )
         async for response in call:
             file_obj.write(response.blob)
@@ -815,13 +701,7 @@ class AsyncEtcd3Client(AsyncMultiEndpointEtcd3Client):
             self.uses_secure_channel = False
             credentials = None
 
-        ep = Endpoint(
-            host,
-            port,
-            secure=self.uses_secure_channel,
-            creds=credentials,
-            opts=grpc_options,
-        )
+        ep = Endpoint(host, port, secure=self.uses_secure_channel, creds=credentials, opts=grpc_options)
         super().__init__(endpoints=[ep], timeout=timeout, user=user, password=password)
 
 

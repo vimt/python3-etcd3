@@ -32,10 +32,7 @@ class TestKVOperations(TestBase):
             returned, _ = etcd.get("/doot/" + string)
             assert returned == b"dootdoot"
 
-    @given(
-        characters(blacklist_categories=["Cs", "Cc"]),
-        characters(blacklist_categories=["Cs", "Cc"]),
-    )
+    @given(characters(blacklist_categories=["Cs", "Cc"]), characters(blacklist_categories=["Cs", "Cc"]))
     def test_get_key_serializable(self, key, string):
         with self.get_clean_etcd() as etcd:
             etcd.put("/doot/" + key, string)

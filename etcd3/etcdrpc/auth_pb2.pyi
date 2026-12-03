@@ -21,10 +21,7 @@ class User(_message.Message):
     password: bytes
     roles: _containers.RepeatedScalarFieldContainer[str]
     def __init__(
-        self,
-        name: _Optional[bytes] = ...,
-        password: _Optional[bytes] = ...,
-        roles: _Optional[_Iterable[str]] = ...,
+        self, name: _Optional[bytes] = ..., password: _Optional[bytes] = ..., roles: _Optional[_Iterable[str]] = ...
     ) -> None: ...
 
 class Permission(_message.Message):
@@ -58,7 +55,5 @@ class Role(_message.Message):
     name: bytes
     keyPermission: _containers.RepeatedCompositeFieldContainer[Permission]
     def __init__(
-        self,
-        name: _Optional[bytes] = ...,
-        keyPermission: _Optional[_Iterable[_Union[Permission, _Mapping]]] = ...,
+        self, name: _Optional[bytes] = ..., keyPermission: _Optional[_Iterable[_Union[Permission, _Mapping]]] = ...
     ) -> None: ...

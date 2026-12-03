@@ -104,9 +104,7 @@ class Lock:
 
         success, metadata = self.etcd_client.transaction(
             compare=[self.etcd_client.transactions.create(self.key) == 0],
-            success=[
-                self.etcd_client.transactions.put(self.key, self.uuid, lease=self.lease)
-            ],
+            success=[self.etcd_client.transactions.put(self.key, self.uuid, lease=self.lease)],
             failure=[self.etcd_client.transactions.get(self.key)],
         )
         if success is True:
@@ -122,9 +120,7 @@ class Lock:
         """Wait for the key to be deleted, until `deadline` (monotonic)."""
         start_revision = max(self.revision + 1, self._compacted_revision)
         try:
-            event_iter, cancel = self.etcd_client.watch(
-                self.key, start_revision=start_revision
-            )
+            event_iter, cancel = self.etcd_client.watch(self.key, start_revision=start_revision)
         except exceptions.WatchTimedOut:
             return
         except exceptions.RevisionCompactedError as err:
@@ -168,9 +164,7 @@ class Lock:
         if self.lease is not None:
             return self.lease.refresh()
         else:
-            raise ValueError(
-                "No lease associated with this lock - have you acquired the lock yet?"
-            )
+            raise ValueError("No lease associated with this lock - have you acquired the lock yet?")
 
     def is_acquired(self) -> bool:
         """Check if this lock is currently acquired."""
@@ -184,9 +178,7 @@ class Lock:
     def __enter__(self) -> "Lock":
         # Never run the block without holding the lock.
         if not self.acquire(timeout=self.timeout):
-            raise exceptions.LockTimedOut(
-                f"lock {self.name!r} not acquired within {self.timeout}s"
-            )
+            raise exceptions.LockTimedOut(f"lock {self.name!r} not acquired within {self.timeout}s")
         return self
 
     def __exit__(

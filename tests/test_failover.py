@@ -15,10 +15,7 @@ import etcd3.exceptions
 from tests.conftest import delete_keys_definitely
 
 
-@pytest.mark.skipif(
-    not os.environ.get("ETCDCTL_ENDPOINTS"),
-    reason="Expected etcd to have been run by pifpaf",
-)
+@pytest.mark.skipif(not os.environ.get("ETCDCTL_ENDPOINTS"), reason="Expected etcd to have been run by pifpaf")
 class TestFailoverClient:
     class MockedException(grpc.RpcError):
         def __init__(self, code):
@@ -34,12 +31,8 @@ class TestFailoverClient:
         endpoints = []
         for url in endpoint_urls:
             url = urlparse(url)
-            endpoints.append(
-                etcd3.Endpoint(host=url.hostname, port=url.port, secure=False)
-            )
-        with etcd3.MultiEndpointEtcd3Client(
-            endpoints=endpoints, timeout=timeout, failover=True
-        ) as client:
+            endpoints.append(etcd3.Endpoint(host=url.hostname, port=url.port, secure=False))
+        with etcd3.MultiEndpointEtcd3Client(endpoints=endpoints, timeout=timeout, failover=True) as client:
             yield client
 
         # clean up after fixture goes out of scope
@@ -51,9 +44,7 @@ class TestFailoverClient:
         exception = self.MockedException(grpc.StatusCode.UNAVAILABLE)
         kv_mock = mock.PropertyMock()
         kv_mock.Range.side_effect = exception
-        with mock.patch(
-            "etcd3.MultiEndpointEtcd3Client.kvstub", new_callable=mock.PropertyMock
-        ) as property_mock:
+        with mock.patch("etcd3.MultiEndpointEtcd3Client.kvstub", new_callable=mock.PropertyMock) as property_mock:
             property_mock.return_value = kv_mock
             with pytest.raises(etcd3.exceptions.ConnectionFailedError):
                 etcd.get("foo")
@@ -67,9 +58,7 @@ class TestFailoverClient:
         broken = self.MockedException(grpc.StatusCode.UNAVAILABLE)
 
         class Interceptor(grpc.StreamStreamClientInterceptor):
-            def intercept_stream_stream(
-                self, continuation, client_call_details, request_iterator
-            ):
+            def intercept_stream_stream(self, continuation, client_call_details, request_iterator):
                 response_iterator = continuation(client_call_details, request_iterator)
 
                 def new_iterator():
@@ -82,9 +71,7 @@ class TestFailoverClient:
 
         original_endpoint = etcd.endpoint_in_use
         assert not original_endpoint.is_failed()
-        failing_channel = grpc.intercept_channel(
-            original_endpoint.channel, Interceptor()
-        )
+        failing_channel = grpc.intercept_channel(original_endpoint.channel, Interceptor())
         with mock.patch.object(original_endpoint, "_channel", failing_channel):
             iterator, cancel = etcd.watch("foo")
             # The watcher marks the endpoint failed and resumes the watch on
