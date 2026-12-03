@@ -20,7 +20,7 @@ The original project has not been actively maintained and had compatibility issu
 ## Features
 
 - Full etcd3 API support via gRPC
-- Asynchronous operations  
+- asyncio client with the same API (`etcd3.async_client()`)
 - Distributed locking
 - Key watching capabilities
 - Lease management
@@ -53,10 +53,56 @@ for event in watch_iterator:
     print(event)
 ```
 
+## asyncio
+
+`etcd3.async_client()` returns an asyncio client, built on `grpc.aio`, with the same methods and arguments as the sync client: calls are awaited, and what the sync client returns as an iterator is an async iterator.
+
+```python
+import asyncio
+import etcd3
+
+async def main():
+    etcd = await etcd3.async_client()
+
+    await etcd.put('key', 'value')
+    value, metadata = await etcd.get('key')
+
+    async for value, metadata in etcd.get_prefix('/config/'):
+        print(value)
+
+    # Watch for changes; cancel() is not awaited
+    events, cancel = await etcd.watch('key')
+    await etcd.put('key', 'new value')
+    async for event in events:
+        print(event)
+        cancel()
+
+    # Callbacks may be plain or coroutine functions; they run on the event
+    # loop, one at a time, and must not block it
+    async def on_change(response):
+        print(response.events)
+
+    watch_id = await etcd.add_watch_callback('key', on_change)
+    etcd.cancel_watch(watch_id)
+
+    async with etcd.lock('my-lock', ttl=10, timeout=5):
+        ...
+
+    lease = await etcd.lease(10)
+    await etcd.put('ephemeral', 'value', lease=lease)
+    print(await lease.remaining_ttl)
+
+    await etcd.close()
+
+asyncio.run(main())
+```
+
+A client belongs to the event loop it is first used in: use it from that loop only. Watches reconnect and resume as in the sync client.
+
 ## Requirements
 
 - Python 3.8+
-- grpcio
+- grpcio >= 1.32
 - protobuf >= 5.29
 
 ## Contributing
