@@ -1068,11 +1068,19 @@ class MultiEndpointEtcd3Client:
         watch_id = self.add_watch_callback(key, callback, **kwargs)
 
         try:
-            return cast(WatchResponse, response_queue.get(timeout=timeout))
+            response = response_queue.get(timeout=timeout)
         except queue.Empty:
             raise exceptions.WatchTimedOut() from None
         finally:
             self.cancel_watch(watch_id)
+
+        # The callback is also handed the error that ended the watch (a gRPC
+        # error or RevisionCompactedError), or None when the stream closed.
+        if isinstance(response, Exception):
+            raise response
+        if response is None:
+            raise exceptions.Etcd3Exception("watch ended before a response arrived")
+        return response
 
     def watch_once(
         self,

@@ -378,6 +378,18 @@ class TestWatch(TestBase):
         t.join()
         assert event.value == b"1"
 
+    def test_watch_once_on_compacted_revision(self, etcd):
+        etcd.put("/doot/compacted", "1")
+        _, meta = etcd.get("/doot/compacted")
+        compact_revision = etcd.put("/doot/filler", "1").header.revision
+        etcd.compact(compact_revision)
+
+        with pytest.raises(etcd3.exceptions.RevisionCompactedError) as exc_info:
+            etcd.watch_once(
+                "/doot/compacted", timeout=5, start_revision=meta.mod_revision
+            )
+        assert exc_info.value.compacted_revision == compact_revision
+
     def test_watch_once_timeout(self, etcd):
         with pytest.raises(etcd3.exceptions.WatchTimedOut):
             etcd.watch_once("/doot/never", timeout=0.5)
@@ -454,3 +466,35 @@ class TestWatchCompaction:
             assert err.compacted_revision == 42
         finally:
             watcher.close()
+
+
+class TestWatchOnceErrors:
+    """watch_once raises the error that ended the watch instead of returning it."""
+
+    def _client(self, delivered):
+        client = etcd3.client(host="127.0.0.1", port=1)
+
+        def add_callback(key, callback, **kwargs):
+            callback(delivered)
+            return 1
+
+        client.watcher = mock.Mock()
+        client.watcher.add_callback.side_effect = add_callback
+        return client
+
+    def test_compacted_revision_is_raised(self):
+        client = self._client(etcd3.exceptions.RevisionCompactedError(42))
+        with pytest.raises(etcd3.exceptions.RevisionCompactedError) as exc_info:
+            client.watch_once("/foo", timeout=1, start_revision=1)
+        assert exc_info.value.compacted_revision == 42
+        client.watcher.cancel.assert_called_once_with(1)
+
+    def test_grpc_error_is_mapped(self):
+        client = self._client(TestWatch.MockedException(grpc.StatusCode.UNAVAILABLE))
+        with pytest.raises(etcd3.exceptions.ConnectionFailedError):
+            client.watch_once_response("/foo", timeout=1)
+
+    def test_closed_stream_is_raised(self):
+        client = self._client(None)
+        with pytest.raises(etcd3.exceptions.Etcd3Exception, match="watch ended"):
+            client.watch_once("/foo", timeout=1)

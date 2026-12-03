@@ -196,6 +196,33 @@ class TestLockCompaction:
         timers[0].join(timeout=5)
         assert not timers[0].is_alive()
 
+    def test_timer_is_cancelled_when_the_watch_fails(self):
+        def event_iter():
+            raise etcd3.exceptions.ConnectionFailedError()
+            yield
+
+        cancel = mock.Mock()
+        etcd_client = mock.Mock()
+        etcd_client.watch.return_value = (event_iter(), cancel)
+        lock = self._lock(etcd_client)
+
+        timers = []
+        real_timer = threading.Timer
+
+        def make_timer(*args, **kwargs):
+            timer = real_timer(*args, **kwargs)
+            timers.append(timer)
+            return timer
+
+        with mock.patch.object(etcd3.locks.threading, "Timer", make_timer):
+            with pytest.raises(etcd3.exceptions.ConnectionFailedError):
+                lock._wait_delete_event(timeout=30)
+
+        cancel.assert_called_once_with()
+        assert len(timers) == 1
+        timers[0].join(timeout=5)
+        assert not timers[0].is_alive()
+
 
 class TestLockCompactionIntegration(TestBase):
     def _compact_past(self, etcd, lock):

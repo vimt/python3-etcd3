@@ -132,13 +132,12 @@ class Lock:
         try:
             for event in event_iter:
                 if isinstance(event, events.DeleteEvent):
-                    if timer is not None:
-                        timer.cancel()
-
-                    cancel()
                     break
         except exceptions.RevisionCompactedError as err:
             self._compacted_revision = err.compacted_revision
+        finally:
+            # Also on any other error ending the watch, such as a lost
+            # connection, so the timer does not linger until the timeout.
             if timer is not None:
                 timer.cancel()
 
