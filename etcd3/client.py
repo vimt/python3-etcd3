@@ -1343,14 +1343,37 @@ class MultiEndpointEtcd3Client:
     @_handle_generator_errors
     def refresh_lease(self, lease_id: int) -> Iterator[etcdrpc.LeaseKeepAliveResponse]:
         keep_alive_request = etcdrpc.LeaseKeepAliveRequest(ID=lease_id)
-        yield from self._call_stream(
-            lambda: self.leasestub.LeaseKeepAlive(
-                iter([keep_alive_request]),
-                self.timeout,
-                credentials=self.call_credentials,
-                metadata=self.metadata,
-            )
+        yield from self._call_stream(lambda: self._keep_alive_once(keep_alive_request))
+
+    def _keep_alive_once(
+        self, request: etcdrpc.LeaseKeepAliveRequest
+    ) -> List[etcdrpc.LeaseKeepAliveResponse]:
+        """Send one keep-alive and return its response.
+
+        The request stream stays open until the response arrives: closing it
+        right after the request makes grpc-proxy cancel the call before it
+        answers ("context canceled"). The call is then cancelled, since etcd
+        keeps a keep-alive stream open for more requests.
+        """
+        answered = threading.Event()
+
+        def requests() -> Iterator[etcdrpc.LeaseKeepAliveRequest]:
+            yield request
+            answered.wait()
+
+        call = self.leasestub.LeaseKeepAlive(
+            requests(),
+            self.timeout,
+            credentials=self.call_credentials,
+            metadata=self.metadata,
         )
+        try:
+            for response in call:
+                return [response]
+            return []
+        finally:
+            answered.set()
+            call.cancel()
 
     @_handle_errors
     def get_lease_info(self, lease_id: int) -> etcdrpc.LeaseTimeToLiveResponse:

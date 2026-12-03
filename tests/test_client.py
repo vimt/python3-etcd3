@@ -297,9 +297,11 @@ class TestTokenRenewal:
         client = self._client()
         client._stubs["leasestub"] = mock.Mock()
         keepalive = etcdrpc.LeaseKeepAliveResponse(ID=1, TTL=10)
+        call = mock.MagicMock()
+        call.__iter__.return_value = iter([keepalive])
         client._stubs["leasestub"].LeaseKeepAlive.side_effect = [
             self.RpcError(*self.EXPIRED),
-            iter([keepalive]),
+            call,
         ]
 
         assert list(client.refresh_lease(1)) == [keepalive]
@@ -454,3 +456,53 @@ class TestErrorDetails:
         )
         assert info.value.__cause__ is error
 
+
+class _ProxyLikeKeepAliveCall:
+    """A keep-alive call that, like grpc-proxy, is cancelled if the client
+    closes its request stream before the response is sent."""
+
+    def __init__(self, requests):
+        self._requests = iter(requests)
+        self.request = next(self._requests)
+        self.cancelled = False
+        self.closed = threading.Event()
+        threading.Thread(target=self._drain, daemon=True).start()
+
+    def _drain(self):
+        for _ in self._requests:
+            pass
+        self.closed.set()
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.closed.wait(0.2):
+            raise TestTokenRenewal.RpcError(
+                grpc.StatusCode.CANCELLED, "context canceled"
+            )
+        return etcdrpc.LeaseKeepAliveResponse(ID=self.request.ID, TTL=30)
+
+    def cancel(self):
+        self.cancelled = True
+
+
+class TestLeaseKeepAlive:
+    def test_request_stream_stays_open_until_the_response(self):
+        client = etcd3.client(host="127.0.0.1", port=1)
+        calls = []
+
+        def keep_alive(requests, timeout, credentials=None, metadata=None):
+            calls.append(_ProxyLikeKeepAliveCall(requests))
+            return calls[-1]
+
+        client._stubs["leasestub"] = mock.Mock()
+        client._stubs["leasestub"].LeaseKeepAlive.side_effect = keep_alive
+
+        responses = list(client.refresh_lease(42))
+
+        assert [(r.ID, r.TTL) for r in responses] == [(42, 30)]
+        (call,) = calls
+        # Done with the call: it is cancelled, and the request stream ends.
+        assert call.cancelled
+        assert call.closed.wait(1)
